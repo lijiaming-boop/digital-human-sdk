@@ -33,7 +33,7 @@ struct SyncResult {
     bool       should_drop_frame = false;             ///< 是否应丢弃当前帧
 
     /// @brief 返回同步状态的字符串描述
-    std::string StatusString() const;
+    DH_API std::string StatusString() const;
 };
 
 /**

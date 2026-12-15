@@ -1,6 +1,6 @@
 # 本地中文语音对话和 MuseTalk GPU 调优
 
-第三阶段基于 `feat/musetalk-realtime` 的 `5a8e41b`。使用第三阶段分支的代码，按下文重新编译 SDK 和示例。原有文本输入保持默认行为，语音功能按需启用。
+语音对话已合入 `master`。更新代码后按下文重新编译 SDK 和示例。原有文本输入保持默认行为，语音功能按需启用。
 
 ## 数据流和打断语义
 
@@ -31,7 +31,7 @@ flowchart TD
 
 ## 依赖和模型
 
-以下命令在仓库根目录执行，示例平台为 Linux x86-64。若从已有工作区开始，先切换到 `feat/voice-dialog-qwen3`。安装 [README](../../README.md) 中的 ncnn、OpenCV、FFmpeg 开发库、libcurl 和 PortAudio，再安装 FFmpeg 命令行和 eSpeak NG。保留 [MuseTalk 指南](musetalk_realtime.md) 中的 PyTorch 环境与权重，可复用第二阶段的模型目录。
+以下命令在仓库根目录执行，示例平台为 Linux x86-64。安装 [README](../../README.md) 中的 ncnn、OpenCV、FFmpeg 开发库、libcurl 和 PortAudio，再安装 FFmpeg 命令行和 eSpeak NG。保留 [MuseTalk 指南](musetalk_realtime.md) 中的 PyTorch 环境与权重，可复用第二阶段的模型目录。
 
 ```bash
 sudo apt install -y ffmpeg espeak-ng portaudio19-dev libcurl4-openssl-dev
@@ -71,7 +71,9 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_EXAMPLES=ON \
 cmake --build build -j4
 ```
 
-Windows 使用匹配架构的共享 C SDK，将 sherpa-onnx 和 ONNX Runtime 的 DLL 目录、llama-server.exe、FFmpeg 加入 PATH。沿用项目的 CMake 和依赖配置，传入上述开关。多配置构建用 `--config Release`，启动时通过 `--sdk` 指向实际 exe。内置 Windows TTS 调用 System.Speech，默认发音人为 Microsoft Huihui Desktop，使用 `--voice` 指定已安装的中文声音。本文的实测平台为 Linux。
+Windows 使用匹配架构的共享 C SDK，将 llama-server.exe 和 FFmpeg 所在目录加入 PATH。沿用项目的 CMake 和依赖配置，传入上述开关。多配置构建用 `--config Release`，启动时通过 `--sdk` 指向实际 exe。内置 Windows TTS 调用 System.Speech，默认发音人为 Microsoft Huihui Desktop，使用 `--voice` 指定已安装的声音。本文的全模型实测平台为 Linux。
+
+Windows 下将同一套 SDK 的 `sherpa-onnx-c-api.dll` 和 `onnxruntime.dll` 放到示例和测试程序所在目录（单配置构建一般为 `build/bin`）。若出现 `The requested API version ... is not available`，请检查是否加载了系统自带的旧版 ONNX Runtime。仅设置 PATH 可能仍会选中系统 DLL。无需替换系统文件。可用下文的 `sherpa_stream_test` 先验证识别。
 
 ## 开始对话
 

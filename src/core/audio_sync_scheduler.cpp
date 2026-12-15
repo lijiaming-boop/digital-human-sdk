@@ -194,7 +194,7 @@ bool AudioSyncScheduler::Init(const AudioSyncConfig& config) {
 }
 
 bool AudioSyncScheduler::IsInitialized() const {
-    return impl_->initialized;
+    return impl_ && impl_->initialized;
 }
 
 void AudioSyncScheduler::Destroy() {

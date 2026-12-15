@@ -20,8 +20,10 @@
 #include <thread>
 
 #include "core/audio_sync_scheduler.h"
+#include "fake_audio_player.h"
 
 using namespace digital_human::core;
+using digital_human::testing::FakeAudioPlayer;
 
 // ============================================================================
 // 测试框架
@@ -228,22 +230,16 @@ static void testPlaybackControl() {
 static void testFrameScheduling() {
     TEST_NAME("Test 5: 帧调度与同步决策");
 
-    AudioSyncScheduler sched;
-    if (!sched.Init(defaultConfig())) {
-        std::cout << "  [SKIP] 无音频设备，跳过" << std::endl;
-        gPassed++; gPassed++; gPassed++; gPassed++; gPassed++;
-        gPassed++; gPassed++; gPassed++; gPassed++; gPassed++;
-        return;
-    }
+    auto player = std::make_unique<FakeAudioPlayer>();
+    auto* clock = player.get();
+    AudioSyncScheduler sched(std::move(player));
+    TEST_CHECK(sched.Init(defaultConfig()), "5.0 初始化可控音频时钟");
 
     // 1秒静音音频 @48kHz stereo
     int sampleRate = 48000;
     int channels = 2;
     std::vector<float> data(sampleRate * channels * 1, 0.0f);
-    sched.LoadAudio(data, channels);
-
-    // 启动播放
-    sched.Play();
+    TEST_CHECK(sched.LoadAudio(data, channels) && sched.Play(), "5.0 加载并播放音频");
 
     // ---- 同步帧调度 ----
     // 25fps → 帧间隔 40ms
@@ -256,23 +252,21 @@ static void testFrameScheduling() {
 
     sched.OnFrameDisplayed(0.0);
 
-    // PTS=40ms 理想帧，音频也在起始 → drift ≈ 0 → SYNCED → DISPLAY
+    // 48 kHz 下每声道消耗 1920 帧才对应 40 ms。
+    clock->AdvanceFrames(sampleRate / 25);
     ScheduleResult r1 = sched.ScheduleFrame(1, 40.0);
-    TEST_CHECK(r1.action == FrameAction::DISPLAY,
+    TEST_CHECK(r1.action == FrameAction::DISPLAY && sched.GetAudioClockMs() == 40.0,
                "5.2 第二帧 PTS=40ms → DISPLAY");
 
     sched.OnFrameDisplayed(40.0);
 
-    // PTS=120ms（超前于音频 ~80ms，但音频刚开始位置≈0
-    // drift = 120 - 0 = 120 > max_drift(100) → SEVERE_OFFSET → DROP
+    // 固定音频时钟在 40 ms，分别检查超前 80 ms 与 120 ms 的决策。
     ScheduleResult r2 = sched.ScheduleFrame(2, 120.0);
-    // 由于音频刚开始，视频超前→DROP
-    std::cout << "  [INFO] 5.3 PTS=120ms, drift="
-              << sched.GetDriftMs() << "ms, action="
-              << static_cast<int>(r2.action) << std::endl;
-    // 这里可能是 DROP 或 DUPLICATE，都算合理
-    TEST_CHECK(r2.action == FrameAction::DROP || r2.action == FrameAction::DUPLICATE,
-               "5.3 视频超前 → DROP 或 DUPLICATE");
+    TEST_CHECK(r2.action == FrameAction::DUPLICATE && sched.GetDriftMs() == 80.0,
+               "5.3 视频超前 80ms → DUPLICATE");
+    TEST_CHECK(sched.ScheduleFrame(3, 160.0).action == FrameAction::DROP &&
+               sched.GetSyncStatus() == SyncStatus::SEVERE_OFFSET,
+               "5.3 视频超前 120ms → DROP");
 
     sched.Stop();
 
@@ -348,15 +342,13 @@ static void testPauseScheduling() {
 static void testStatsQuery() {
     TEST_NAME("Test 7: 统计信息查询");
 
-    AudioSyncScheduler sched;
-    if (!sched.Init(defaultConfig())) {
-        std::cout << "  [SKIP] 无音频设备，跳过" << std::endl;
-        gPassed++; gPassed++; gPassed++;
-        return;
-    }
+    auto player = std::make_unique<FakeAudioPlayer>();
+    auto* audioClock = player.get();
+    AudioSyncScheduler sched(std::move(player));
+    TEST_CHECK(sched.Init(defaultConfig()), "7.0 初始化可控音频时钟");
 
     std::vector<float> data(48000 * 2 * 2, 0.0f);
-    sched.LoadAudio(data, 2);
+    TEST_CHECK(sched.LoadAudio(data, 2), "7.0 加载音频");
 
     // 初始统计
     FrameStats stats = sched.GetFrameStats();
@@ -364,13 +356,13 @@ static void testStatsQuery() {
     TEST_CHECK(stats.frames_displayed == 0, "7.2 初始 frames_displayed == 0");
 
     // 播放 + 调度
-    sched.Play();
-    sched.ScheduleFrame(0, 0.0);
-    sched.OnFrameDisplayed(0.0);
-    sched.ScheduleFrame(1, 40.0);
-    sched.OnFrameDisplayed(40.0);
-    sched.ScheduleFrame(2, 80.0);
-    sched.OnFrameDisplayed(80.0);
+    TEST_CHECK(sched.Play(), "7.0 启动播放");
+    for (int i = 0; i < 3; ++i) {
+        if (i) audioClock->AdvanceFrames(48000 / 25);
+        const auto frame = sched.ScheduleFrame(i, i * 40.0);
+        TEST_CHECK(frame.action == FrameAction::DISPLAY, "7.0 同步帧 " << i);
+        sched.OnFrameDisplayed(i * 40.0);
+    }
 
     stats = sched.GetFrameStats();
     TEST_CHECK(stats.total_frames == 3, "7.3 调度3帧后 total=3");
@@ -378,11 +370,11 @@ static void testStatsQuery() {
 
     // 音频时钟
     double clock = sched.GetAudioClockMs();
-    TEST_CHECK(clock >= 0.0, "7.5 音频时钟 ≥ 0ms");
+    TEST_CHECK(clock == 80.0, "7.5 音频时钟为 80ms");
 
     // Drift
     double drift = sched.GetDriftMs();
-    TEST_CHECK(drift >= -200.0 && drift <= 200.0,
+    TEST_CHECK(drift == 0.0,
                "7.6 偏移量在合理范围 (" << drift << "ms)");
 
     // GetStatsString 可用
@@ -430,13 +422,16 @@ static void testErrorHandling() {
 
         sched2.Destroy();
         TEST_CHECK(!sched2.IsInitialized(), "8.6 Move 后销毁正常");
-    } else {
-        // 无法初始化时的检查
-        // Move 构造仍应安全
-        AudioSyncScheduler empty1;
-        AudioSyncScheduler empty2(std::move(empty1));
-        TEST_CHECK(true, "8.7 未初始化的 Move 构造安全");
     }
+
+    // 不依赖音频设备，也覆盖移动构造和移动赋值后的源对象。
+    AudioSyncScheduler empty1;
+    AudioSyncScheduler empty2(std::move(empty1));
+    TEST_CHECK(!empty1.IsInitialized() && !empty2.IsInitialized(),
+               "8.7 未初始化的 Move 构造安全");
+    empty1 = std::move(empty2);
+    TEST_CHECK(!empty2.IsInitialized() && !empty1.IsInitialized(),
+               "8.8 未初始化的 Move 赋值安全");
 }
 
 // ============================================================================

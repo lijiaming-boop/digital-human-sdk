@@ -5,6 +5,8 @@
 ///
 /// 支持流式语音识别，提供 partial/final transcript 事件。
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include "digital_human/export.h"
