@@ -65,7 +65,7 @@ python tools/musetalk/server.py --port 18765 --device cuda
 ./build/bin/musetalk_smoke models/face assets/face.jpg 18765 speech.wav artifacts/muse-frames
 ffmpeg -framerate 25 -i artifacts/muse-frames/%d.png -i speech.wav \
   -vf 'pad=ceil(iw/2)*2:ceil(ih/2)*2' -c:v libx264 -crf 16 -pix_fmt yuv420p \
-  -c:a aac -shortest artifacts/muse-preview.mp4
+  -c:a aac -movflags +faststart artifacts/muse-preview.mp4
 ```
 
 固定头像、语音和编码参数，分别检查唇闭合音、元音、连读、停顿和打断。先看原始帧中的牙齿、唇边、口周接缝与背景，再与编码结果比较。实机连续测试还要记录音视频偏移、首帧延迟、请求失败数、队列增长及稳定吞吐。单路串行推理平均耗时持续超过 40 ms 时无法稳定达到 25 fps。提高超时只会允许请求等待更久。
@@ -99,3 +99,22 @@ export DH_MUSETALK_PORT=18765 DH_LIVE_INPUT=1
 ```
 
 可用 `DH_MUSETALK_TIMEOUT_MS` 修改默认 1500 ms 请求超时。CPU 联调时可暂设为 30000。退出时示例打印请求数、失败数和平均耗时，如果全部失败则返回非零状态。切回 ncnn 时清除 `DH_MUSETALK_PORT` 和 `DH_MUSETALK_TIMEOUT_MS`，重新启动并按[第一阶段指南](lip_quality_and_dialog.md)指定 Wav2Lip 模型。未使用 MuseTalk 的程序可继续关闭 HTTP 构建。
+
+## CPU 联调记录
+
+使用提交 `e5b566f`，Linux x86-64，PyTorch 2.6.0 CPU、FP32、5 个推理线程。所有模型文件通过下载清单校验。测试使用仓库的 `assets/face.jpg`，原图分辨率为 1920 × 1384，未启用超分。测试环境没有配套的 SCRFD 2.5G 文件，检测阶段使用适配输出名的 SCRFD 500M 和 2D106。容器未暴露 CPU 拓扑，测试用 ncnn 20240820 在探测到 0 个物理核心时使用逻辑核心数，依赖改动未纳入 SDK。
+
+| 测试 | 结果 | 验证范围 |
+| --- | --- | --- |
+| CTest 单元测试 | 35 项全部通过 | 含 PCM 窗口、超时、失败透传与恢复。关闭 HTTP 后也能编译核心库并通过 PCM 测试 |
+| 8 帧静音与纯音 | 8/8，失败 0 次，首帧 6258 ms，平均请求 4000 ms，吞吐 0.249 fps | 已预热服务，首帧包含人脸检测与 VAE 编码。相对第一帧的最大通道差为 181/255 |
+| 1.115 秒合成语音 | 28/28，失败 0 次，平均请求 3631 ms | PTS 从 0 到 1080 ms，间隔 40 ms。28 帧内容各异，所有随时间变化的像素集中在口周，约占全图 1.03% |
+| 对话示例 | 7 次请求成功，失败 0 次 | 使用正式 MuseTalk 服务和模拟聊天、TTS 服务。FFprobe 解码得到 H.264 视频 7 帧、AAC 音频 20 帧 |
+
+合成语音使用带 flite 的 FFmpeg 生成，可用下列命令复测。这里把 CPU 请求超时放宽到 30 秒。同一服务先跑 8 帧测试，再跑语音测试，第二轮可复用相同头像的 VAE 缓存。
+
+```bash
+ffmpeg -f lavfi -i 'flite=text=pa ba ma:voice=slt' -ar 16000 -ac 1 speech.wav
+```
+
+播放文件为 25 fps，实际 CPU 吞吐远低于实时要求。像素变化范围用于检查回贴位置，不能量化口型准确度或清晰度提升。尚未验证目标 GPU 的持续实时性能、默认 SCRFD 2.5G 权重或同素材 Wav2Lip 画质对比。
