@@ -31,7 +31,7 @@ DEPS = """
 torch==2.5.1 torchvision==0.20.1 numpy==1.26.4 diffusers==0.32.2
 transformers==4.48.0 decord==0.6.0 accelerate==0.26.1 einops==0.7.0
 omegaconf==2.3.0 opencv-python-headless==4.9.0.80 ffmpeg-python==0.2.0
-imageio==2.31.1 imageio-ffmpeg==0.5.1 huggingface-hub==0.30.2 kornia==0.8.0
+imageio==2.36.1 imageio-ffmpeg==0.5.1 huggingface-hub==0.30.2 kornia==0.8.0
 insightface==0.7.3 onnxruntime-gpu==1.21.0 DeepCache==0.1.1
 matplotlib==3.9.4 soundfile==0.13.1 albumentations==1.4.3 onnx==1.17.0
 more-itertools==10.5.0 protobuf==5.29.5 scipy==1.13.1 pillow==10.4.0

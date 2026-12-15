@@ -1,5 +1,7 @@
 """Check the Colab exchange format locally, without claiming GPU inference."""
 from argparse import Namespace
+import contextlib
+import io
 import json
 from pathlib import Path
 import shutil
@@ -14,6 +16,28 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/voice"))
 import part2
 import latentsync_a100 as hd
+
+
+class ColabWorker(unittest.TestCase):
+    def test_notebook_uses_current_worker(self):
+        worker = Path(hd.__file__)
+        notebook = json.loads(worker.with_name("IELTS_LatentSync_A100.ipynb").read_text(encoding="utf-8"))
+        cells = ["".join(cell["source"]) for cell in notebook["cells"] if cell["cell_type"] == "code"]
+        for source in cells:
+            compile(source, "<notebook>", "exec")
+        self.assertIn(worker.read_text(encoding="utf-8").split("if __name__")[0].rstrip(), cells)
+        self.assertTrue(any("sample_only = True" in source for source in cells))
+
+    def test_child_process_diagnostics_and_isolation(self):
+        output = io.StringIO()
+        code = ("import os, sys\n"
+                "assert 'PYTHONPATH' not in os.environ and 'PYTHONHOME' not in os.environ\n"
+                "assert sys.flags.no_user_site\n"
+                "sys.exit('inference dependency missing')")
+        with patch.dict("os.environ", PYTHONPATH="kernel", PYTHONHOME="kernel"), \
+             contextlib.redirect_stdout(output), self.assertRaises(subprocess.CalledProcessError):
+            hd.run([sys.executable, "-c", code])
+        self.assertIn("Stage error: inference dependency missing", output.getvalue())
 
 
 class Exchange(unittest.TestCase):
