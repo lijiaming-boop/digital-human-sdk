@@ -51,6 +51,7 @@ function selectCard() {
     el('advice').textContent = card.practice
     el('alert').textContent = ''
     speaker.src = clips.get(card.id + '-intro')
+    el('badge').textContent = config.hd.includes(card.id + '-intro') ? 'Examiner · HD' : 'Examiner'
     idle()
 }
 
@@ -83,6 +84,7 @@ function play(key, label, hint, after) {
     const other = closing ? '查看复盘' : '取消练习'
     state('examiner', label, hint, '', other)
     speaker.src = clips.get(key)
+    el('badge').textContent = config.hd.includes(key) ? 'Examiner · HD' : 'Examiner'
     const interrupted = () => {
         if (session !== s || phase !== 'examiner') return
         state('paused', '播报暂停', '浏览器暂停了播放，请点击继续。', '继续播报', other)
@@ -227,7 +229,7 @@ function commit(s) {
     clearTimeout(s.watchdog)
     release(s)
     const seconds = s.stream ? s.samples / config.rate : (performance.now() - s.started) / 1000
-    const item = {id: ++card.sequence, seconds: Math.min(config.talk, Math.round(seconds))}
+    const item = {id: ++card.sequence, seconds: Math.min(config.talk, Math.round(seconds)), owner: card}
     if (s.stream && s.samples) {
         const pcm = new Int16Array(s.samples)
         let pos = 0
@@ -248,15 +250,21 @@ function commit(s) {
 }
 
 async function recognize(item, pcm) {
-    item.status = '正在本机转写…'
+    item.status = '正在本机转写并分析四个维度，可以先回听录音…'
     try {
         const res = await fetch('/answer', {method: 'POST', body: pcm,
             headers: {'Content-Type': 'application/octet-stream'}})
         if (!res.ok) throw Error()
         const data = await res.json()
         item.text = data.text
+        item.review = data.review
+        item.segments = data.segments
         item.status = data.text ? '英文转写 · 共 ' + data.segments.length + ' 个片段，请对照录音核实'
                                 : '没有识别到清晰语音，请回听录音。'
+        if (data.review_error) {
+            item.status += '。评分暂时不可用，已保留转写。'
+            item.failed = true
+        }
     } catch {
         item.status = '转写失败，录音仍可回放和下载。'
         item.failed = true
@@ -267,6 +275,7 @@ async function recognize(item, pcm) {
 function updateTranscript(item) {
     item.result.textContent = item.status
     item.transcript.textContent = item.text || ''
+    showReview(item)
     if (item.failed) {
         const retry = document.createElement('button')
         retry.textContent = '重新转写'
@@ -278,6 +287,98 @@ function updateTranscript(item) {
         }
         item.result.append(' ', retry)
     }
+}
+
+function node(tag, cls, text) {
+    const element = document.createElement(tag)
+    element.className = cls
+    if (text != null) element.textContent = text
+    return element
+}
+
+function seekButton(item, ms, label) {
+    const button = node('button', 'seek', '▶  ' + format(Math.floor(ms / 1000)) + '  ' + label)
+    button.type = 'button'
+    button.onclick = () => {
+        document.querySelectorAll('audio').forEach(a => a.pause())
+        item.audio.currentTime = Math.max(0, ms / 1000 - 1.3)
+        item.audio.play().catch(() => { item.result.textContent = '请在播放器中手动回听。' })
+    }
+    return button
+}
+
+function downloadReview(item) {
+    const data = {prompt: item.owner.prompt, attempt: item.id, transcript: item.text,
+        segments: item.segments, review: item.review,
+        notice: '单次 Part 2 练习估分，未经正式考试校准。听写差异仅供回听核实。'}
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'}))
+    link.download = item.owner.id + '-' + item.id + '-review.json'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 15000)
+}
+
+function showReview(item) {
+    const report = item.review
+    const panel = item.panel
+    panel.replaceChildren()
+    if (!report) return
+    const {metrics: m, overall, criteria, flags, checks, grammar, focus} = report
+    const previous = item.owner.takes.slice().reverse().find(x =>
+        x.id < item.id && x.review?.overall != null)
+    const summary = node('div', 'summary')
+    const score = node('div', 'total', overall == null ? '—' : overall.toFixed(1))
+    score.append(node('small', '', '练习估分'))
+    const info = node('div', 'summary-info')
+    if (focus) {
+        info.append(node('strong', '', '下次先练 · ' + criteria[focus].label))
+        info.append(node('p', '', criteria[focus].advice))
+    } else info.append(node('strong', '', '本次暂不估分'))
+    for (const flag of flags) info.append(node('p', 'flag', flag))
+    summary.append(score, info)
+    panel.append(summary)
+    const stats = node('div', 'stats')
+    for (const [label, value] of [['转写词数', m.words], ['词 / 分', m.wpm],
+        ['长停顿', m.pauses.length + ' 次'], ['有效语音', m.active.toFixed(1) + ' 秒']]) {
+        const stat = node('div', '')
+        stat.append(node('span', '', label), node('b', '', value))
+        stats.append(stat)
+    }
+    panel.append(stats)
+    if (focus) {
+        const grid = node('div', 'skills')
+        for (const [id, c] of Object.entries(criteria)) {
+            const tile = node('div', 'skill' + (focus === id ? ' focus' : ''))
+            const title = node('div', 'row')
+            const rating = node('b', 'rating', c.score == null ? '—' : c.score.toFixed(1))
+            if (previous && overall != null) {
+                const delta = c.score - previous.review.criteria[id].score
+                rating.prepend(node('span', 'delta', delta === 0 ? '持平' : (delta > 0 ? '+' : '') + delta.toFixed(1)))
+            }
+            title.append(node('strong', '', c.label), rating)
+            tile.append(title, node('p', 'evidence', c.evidence))
+            if (focus !== id) tile.append(node('p', '', c.advice))
+            if (c.example) tile.append(node('p', 'example', c.example))
+            if (id === 'grammar') {
+                for (const g of grammar.slice(1)) tile.append(node('p', 'example', g.before + ' → ' + g.after + ' · ' + g.note))
+            }
+            grid.append(tile)
+        }
+        panel.append(grid)
+        if (previous && overall != null) panel.append(node('p', 'guide',
+            '分项变化对比同题第 ' + previous.id + ' 次作答。短时波动仅供参考。'))
+    }
+    const markers = node('div', 'markers')
+    const pauses = [...m.pauses].sort((a, b) => b.duration - a.duration).slice(0, 3)
+    for (const p of pauses) markers.append(seekButton(item, p.start_ms, '停顿 ' + p.duration.toFixed(1) + ' 秒'))
+    for (const c of checks) markers.append(seekButton(item, c.start_ms, c.text + ' / ' + c.heard))
+    if (markers.children.length) panel.append(node('b', 'minor', '定位回听'), markers)
+    const end = node('div', 'report-end')
+    const download = node('button', 'export', '下载复盘 JSON')
+    download.onclick = () => downloadReview(item)
+    end.append(node('p', 'guide', '单次练习按四项等权估算，未经考试校准。长停顿按 1 秒起计。听写分歧可能来自口音、环境或识别误差，请听原声核实。'), download)
+    panel.append(end)
+    if (item.text) panel.append(node('b', 'minor', '英文转写'))
 }
 
 function renderReview() {
@@ -294,6 +395,7 @@ function renderReview() {
         top.append(name)
         if (item.url) {
             const audio = document.createElement('audio')
+            item.audio = audio
             audio.controls = true
             audio.src = item.url
             const a = document.createElement('a')
@@ -315,8 +417,10 @@ function renderReview() {
         item.transcript = document.createElement('p')
         item.transcript.lang = 'en'
         item.transcript.className = 'transcript'
+        item.panel = document.createElement('div')
+        item.panel.className = 'report'
         updateTranscript(item)
-        box.append(top, item.result, item.transcript)
+        box.append(top, item.result, item.panel, item.transcript)
         el('takes').append(box)
     }
 }

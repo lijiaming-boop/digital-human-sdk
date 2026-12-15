@@ -116,12 +116,29 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME part2_practice_test COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/part2_test.py)
     set_tests_properties(part2_practice_test PROPERTIES LABELS "unit;ielts" TIMEOUT 20)
+    add_test(NAME hd_examiner_test COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/hd_examiner_test.py)
+    set_tests_properties(hd_examiner_test PROPERTIES LABELS "unit;ielts" TIMEOUT 35)
+    execute_process(COMMAND ${Python3_EXECUTABLE} -c "import numpy"
+        ERROR_QUIET OUTPUT_QUIET RESULT_VARIABLE DH_HAS_NUMPY)
+    if(DH_HAS_NUMPY EQUAL 0)
+        add_test(NAME ielts_review_test COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/ielts_review_test.py)
+        set_tests_properties(ielts_review_test PROPERTIES LABELS "unit;ielts" TIMEOUT 30)
+    endif()
     set(DIGITAL_HUMAN_EN_ASR_TEST_DIR "" CACHE PATH "English NeMo CTC directory with test_wavs/0.wav")
+    set(DIGITAL_HUMAN_SCORING_TEST_DIR "" CACHE PATH "Optional independent English ONNX listener directory")
     if(TARGET ielts_part2 AND DIGITAL_HUMAN_EN_ASR_TEST_DIR)
         add_test(NAME part2_english_asr_test COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/part2_test.py $<TARGET_FILE:ielts_part2>
             "${DIGITAL_HUMAN_EN_ASR_TEST_DIR}")
         set_tests_properties(part2_english_asr_test PROPERTIES LABELS "integration;asr;ielts" TIMEOUT 90)
+        if(DIGITAL_HUMAN_SCORING_TEST_DIR)
+            add_test(NAME ielts_recording_test COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/ielts_review_test.py $<TARGET_FILE:ielts_part2>
+                "${DIGITAL_HUMAN_EN_ASR_TEST_DIR}" "${DIGITAL_HUMAN_SCORING_TEST_DIR}")
+            set_tests_properties(ielts_recording_test PROPERTIES LABELS "integration;asr;ielts" TIMEOUT 120)
+        endif()
     endif()
 endif()
 

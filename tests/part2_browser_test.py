@@ -63,6 +63,32 @@ def run(opts):
             seconds = wav.getnframes() / 16000
             assert 0 < seconds <= 120 and abs(seconds - elapsed) < 1.0, seconds
         print("WAV seconds", seconds)
+        if opts.scoring:
+            import json
+            import re
+            assert page.locator(".skill").count() == 4
+            assert page.locator(".skill.focus").count() == 1
+            assert page.locator(".markers .seek").count() > 0
+            with page.expect_download() as click:
+                page.click(".report .export")
+            review = Path(tmp) / "review.json"
+            click.value.save_as(review)
+            result = json.loads(review.read_bytes())["review"]
+            assert result["status"] == "estimated"
+            assert result["overall"] and result["metrics"]["agreement"] is not None
+            print("Overall", result["overall"], "Agreement", result["metrics"]["agreement"])
+            marker = page.locator(".seek").first
+            mm, ss = map(int, re.search(r"(\d+):(\d+)", marker.inner_text()).groups())
+            marker.click()
+            page.wait_for_timeout(300)
+            now = page.locator("audio").evaluate("a => a.currentTime")
+            assert abs(mm * 60 + ss - now) < 2
+            page.locator("audio").evaluate("a => a.pause()")
+            if opts.report:
+                page.locator("#review").screenshot(path=str(opts.report))
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.set_viewport_size({"width": 1200, "height": 920})
         page.select_option("#topic", "practical-skills")
         assert page.input_value("#notes") == "" and not page.is_visible("#review")
         page.select_option("#topic", "green-spaces")
@@ -83,5 +109,7 @@ if __name__ == "__main__":
     parser.add_argument("wav", type=Path, help="Use a non-silent English recording")
     parser.add_argument("--browser")
     parser.add_argument("--preview", type=Path)
+    parser.add_argument("--scoring", action="store_true", help="Expect a long scored answer with a pause")
+    parser.add_argument("--report", type=Path)
     parser.add_argument("--realtime", action="store_true", help="Wait through both full countdowns")
     run(parser.parse_args())

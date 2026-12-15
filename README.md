@@ -20,6 +20,8 @@ C++ 数字人口型同步 SDK，支持人脸检测、音视频对齐、口型生
 
 ## 快速开始
 
+[Part 2 四维估分与高清考官](docs/guides/ielts_scoring.md) 在本机结合录音和双路英文听写，给出流利度、词汇、语法和发音练习建议。支持按时间回听、同题比较和下载复盘。可在 Colab A100 上用 LatentSync 1.6 预渲染高清考官，再离线练习。
+
 [雅思口语 Part 2 练习室](docs/guides/ielts_part2.md) 提供数字人英文读题、60 秒准备、120 秒连续作答、录音回放和本机英文转写。按指南准备模型并编译 `ielts_part2`，运行 `python tools/voice/part2.py --open`。只想听题和录音时可加 `--audio-only`。
 
 [第三阶段 · 本地中文语音对话](docs/guides/voice_dialog_qwen3.md) 接入了麦克风、流式 ASR、llama.cpp / Qwen3-4B、分句 TTS 和 MuseTalk。按指南准备依赖与权重后，运行 `python tools/voice/run.py`，戴上耳机即可开口。支持语音打断、连续追问、WAV 回放、FFplay 预览和 GPU 对比测试。

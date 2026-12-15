@@ -9,7 +9,7 @@
 | 作答 | 播完开始提示才录音。思考、停顿、重复都保留在同一次回答里，满 120 秒自动收尾 | 连续讲述，讲完可点「完成作答」 |
 | 复盘 | 关闭麦克风，考官提出一道简短追问。本机同时转写刚才的陈述 | 回听、下载 WAV、对照英文转写、同题重练或删除本次记录 |
 
-追问供口头延伸练习，当前只录制主体陈述。两张题卡和追问均为原创固定内容，可编辑 [cards.json](../../tools/voice/part2/cards.json) 后重启。转写可能听错，建议对照原声复盘。练习室不提供雅思分数或发音评估。
+追问供口头延伸练习，当前只录制主体陈述。两张题卡和追问均为原创固定内容，可编辑 [cards.json](../../tools/voice/part2/cards.json) 后重启。转写可能听错，建议对照原声复盘。请参看[四维估分与高清考官指南](ielts_scoring.md)了解评分限制和 Colab A100 可选流程。
 
 **需要保存录音时，请在刷新或关闭页面前点击「下载 WAV」。** 练习室只监听 `127.0.0.1`。浏览器在作答结束后将整段 16 kHz 单声道 PCM16 传给本机服务，C++ 程序从标准输入读取。服务不保存考生录音。笔记、录音和转写保存在当前页面内存中。识别失败仍可回放或点击「重新转写」。
 
@@ -24,6 +24,8 @@
 ```powershell
 $python = (Get-Command python.exe).Source
 & $python -m pip install sherpa-onnx==1.13.8
+& $python -m pip install numpy onnxruntime
+& $python tools/voice/prepare_scoring.py
 $sherpa = & $python -c "import importlib.util, pathlib; print(pathlib.Path(importlib.util.find_spec('sherpa_onnx').origin).parent.as_posix())"
 & $python tools/voice/prepare.py --only asr --language en
 & $python tools/voice/prepare.py --only asr --language en --offline
@@ -72,6 +74,8 @@ CPU 版 ncnn 可改用 `windows-cpu-only` 预设。启动时保留上面的运�
 
 ```bash
 python3 tools/voice/prepare.py --only asr --language en
+python3 -m pip install numpy onnxruntime
+python3 tools/voice/prepare_scoring.py
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_EXAMPLES=ON -DBUILD_TESTING=ON \
   -DDIGITAL_HUMAN_REQUIRE_NCNN_VULKAN=OFF -DDIGITAL_HUMAN_ENABLE_AUDIO_LOADER=ON \
   -DDIGITAL_HUMAN_SHERPA_ROOT="$SHERPA_ROOT" -DDIGITAL_HUMAN_EN_ASR_TEST_DIR="$PWD/models/asr/nemo-en"

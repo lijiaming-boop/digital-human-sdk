@@ -3,7 +3,6 @@
 #include "dialog/sherpa_asr.h"
 #include "digital_human_sdk.h"
 #include <opencv2/imgcodecs.hpp>
-#include <opencv2/imgproc.hpp>
 
 #include <algorithm>
 #include <array>
@@ -74,12 +73,9 @@ void render(char** argv) {
     std::vector<unsigned char> jpeg;
     auto status = sdk.ProcessFile(argv[5], argv[4], [&](const cv::Mat& frame, int64_t pts) {
         if (pts != frames * 40) throw std::runtime_error("Unexpected video timestamp");
-        cv::Mat scaled = frame;
-        if (frame.cols > 768) {
-            cv::resize(frame, scaled, {768, cvRound(frame.rows * 768.0 / frame.cols)},
-                       0, 0, cv::INTER_AREA);
-        }
-        if (!cv::imencode(".jpg", scaled, jpeg, {cv::IMWRITE_JPEG_QUALITY, 94}) ||
+        // Keep the native portrait for local fallback clips as well. The
+        // browser controls display size independently of inference resolution.
+        if (!cv::imencode(".jpg", frame, jpeg, {cv::IMWRITE_JPEG_QUALITY, 96}) ||
             !out.write(reinterpret_cast<const char*>(jpeg.data()), jpeg.size()))
             throw std::runtime_error("Cannot write examiner frame");
         ++frames;

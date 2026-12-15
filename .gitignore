@@ -41,6 +41,7 @@ artifacts/
 *.safetensors
 /models/musetalk/
 /models/asr/
+/models/scoring/
 /models/part2/
 /models/llm/
 *.gguf
