@@ -38,6 +38,8 @@ artifacts/
 *.pb
 *.pt
 *.pth
+*.safetensors
+/models/musetalk/
 *.tar.gz
 *.tgz
 *.zip
@@ -70,4 +72,5 @@ assets/verify/
 
 ############################## Python
 __pycache__/
+.venv-musetalk/
 *.pyc

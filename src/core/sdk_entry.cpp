@@ -97,6 +97,8 @@ struct DigitalHumanSDK::Impl {
         if (validation != SDKError::OK) {
             return validation;
         }
+        if (config.musetalk_port)
+            return Fail(SDKError::INVALID_CONFIG, "ncnn settings unavailable with MuseTalk");
         if (!pipeline->InitModelInferencer(model_dir)) {
             lipsync_model_loaded = false;
             return Fail(SDKError::MODEL_LOAD_FAILED,
@@ -128,6 +130,8 @@ struct DigitalHumanSDK::Impl {
         if (validation != SDKError::OK) {
             return validation;
         }
+        if (config.musetalk_port)
+            return Fail(SDKError::INVALID_CONFIG, "ncnn settings unavailable with MuseTalk");
         if (!pipeline->EnableGPU(enable)) {
             return Fail(enable ? SDKError::GPU_NOT_AVAILABLE : SDKError::UNKNOWN,
                         enable
@@ -148,6 +152,8 @@ struct DigitalHumanSDK::Impl {
         if (validation != SDKError::OK) {
             return validation;
         }
+        if (config.musetalk_port)
+            return Fail(SDKError::INVALID_CONFIG, "ncnn settings unavailable with MuseTalk");
         pipeline->SetInferenceThreads(count);
         SetLastError("");
         return SDKError::OK;
@@ -217,6 +223,8 @@ struct DigitalHumanSDK::Impl {
         p.audio_hop_size          = cfg.audio_hop_size;
         p.target_fps              = cfg.target_fps;
         p.face_size               = cfg.face_size;
+        p.musetalk_port = cfg.musetalk_port;
+        p.musetalk_timeout_ms = cfg.musetalk_timeout_ms;
         p.lip_super_resolution_model = cfg.lip_super_resolution_model;
         p.sync_threshold_ms       = cfg.sync_threshold_ms;
         p.max_drift_ms            = cfg.max_drift_ms;
@@ -282,6 +290,13 @@ SDKError DigitalHumanSDK::Init(const SDKConfig& config) {
                            "Init: invalid configuration");
     }
 
+    if (config.musetalk_port && (config.musetalk_port < 1 || config.musetalk_port > 65535
+        || config.musetalk_timeout_ms <= 0 || config.audio_sample_rate != 16000
+        || config.audio_channels != 1 || config.target_fps != 25.0
+        || !config.lipsync_model_dir.empty() || config.enable_gpu || config.inference_threads > 0)) {
+        return impl_->Fail(SDKError::INVALID_CONFIG,
+            "MuseTalk needs a valid local port, timeout, 16 kHz mono, 25 fps and no ncnn settings");
+    }
     impl_->config = config;
     impl_->lipsync_model_loaded = false;
     impl_->face_model_loaded = false;
@@ -289,6 +304,10 @@ SDKError DigitalHumanSDK::Init(const SDKConfig& config) {
     impl_->pipeline = std::make_unique<core::Pipeline>();
     if (!impl_->pipeline->Init(impl_->ToPipelineConfig(config))) {
         impl_->pipeline.reset();
+        if (config.musetalk_port) {
+            return impl_->Fail(SDKError::MODEL_LOAD_FAILED,
+                "Init: check MuseTalk service, libcurl and optional super-resolution model");
+        }
         if (!config.lip_super_resolution_model.empty()) {
             return impl_->Fail(SDKError::MODEL_LOAD_FAILED,
                                "Init: check FSRCNN x2 model and OpenCV dnn_superres support");
@@ -297,6 +316,7 @@ SDKError DigitalHumanSDK::Init(const SDKConfig& config) {
                            "Init: Pipeline initialization failed");
     }
 
+    if (config.musetalk_port) impl_->lipsync_model_loaded = true;
     if (!config.lipsync_model_dir.empty()) {
         const SDKError error = impl_->LoadLipSyncModelUnlocked(
             config.lipsync_model_dir);

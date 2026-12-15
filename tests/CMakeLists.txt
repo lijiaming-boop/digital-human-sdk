@@ -12,6 +12,7 @@ function(dh_add_coverage_test target_name source_file labels)
         TIMEOUT 30)
 endfunction()
 
+dh_add_coverage_test(musetalk_pcm_test musetalk_pcm_test.cpp "model;audio")
 dh_add_coverage_test(conversation_turn_test conversation_turn_test.cpp "dialog")
 dh_add_coverage_test(lip_quality_test lip_quality_test.cpp "model;quality")
 dh_add_coverage_test(core_infrastructure_coverage_test
@@ -24,6 +25,7 @@ dh_add_coverage_test(module_contract_coverage_test
     module_contract_coverage_test.cpp "avatar;dialog;model")
 
 set(DH_COVERAGE_TEST_TARGETS
+    musetalk_pcm_test
     conversation_turn_test
     lip_quality_test
     core_infrastructure_coverage_test
@@ -32,6 +34,15 @@ set(DH_COVERAGE_TEST_TARGETS
     module_contract_coverage_test)
 
 if(TARGET dh_network)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_executable(musetalk_transport_test musetalk_transport_test.cpp)
+        target_include_directories(musetalk_transport_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+        target_link_libraries(musetalk_transport_test PRIVATE digital_human_core)
+        add_test(NAME musetalk_transport_test COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_musetalk_transport.py $<TARGET_FILE:musetalk_transport_test>)
+        set_tests_properties(musetalk_transport_test PROPERTIES LABELS "unit;network;model" TIMEOUT 20)
+    endif()
     add_executable(network_contract_coverage_test
         network_contract_coverage_test.cpp)
     target_include_directories(network_contract_coverage_test PRIVATE

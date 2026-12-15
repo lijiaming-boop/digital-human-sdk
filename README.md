@@ -1,6 +1,6 @@
 # Digital Human SDK
 
-基于 Wav2Lip-SD-GAN 的数字人口型同步 SDK，提供完整的音视频处理流水线：音频特征提取、人脸检测对齐、模型推理、口唇融合渲染。
+C++ 数字人口型同步 SDK，支持人脸检测、音视频对齐、口型生成、原分辨率回贴和推流。默认使用 ncnn Wav2Lip-SD-GAN，也可接入本机 MuseTalk 1.5 推理服务。
 
 ---
 
@@ -19,6 +19,8 @@
 ---
 
 ## 快速开始
+
+[MuseTalk 1.5 实时接入指南](docs/guides/musetalk_realtime.md) 说明了与 LatentSync 的取舍、权重校验、服务启动、C++ 调用和原始帧验收。仅 MuseTalk 路径需要 Python 推理环境。
 
 [口型清晰度与实时对话指南](docs/guides/lip_quality_and_dialog.md) 包含原生分辨率回贴、可选 FSRCNN x2 超分、模型切换、语音打断和验收步骤。仓库不附带口型与人脸权重。
 

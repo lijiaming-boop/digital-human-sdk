@@ -21,6 +21,7 @@ struct VideoProcessorConfig {
     double face_detect_scale  = 0.5;      ///< 人脸检测缩放比例
     int    max_faces          = 1;        ///< 最大检测人脸数
     int    pop_timeout_ms     = 100;      ///< 队列弹出超时（毫秒）
+    bool   musetalk_crop      = false;
 };
 
 // ============================================================================

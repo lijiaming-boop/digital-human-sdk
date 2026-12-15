@@ -30,6 +30,10 @@ struct InferenceWorkerConfig {
     int   pop_timeout_ms              = 100;  ///< 队列弹出超时（毫秒）
     int   backlog_check_interval      = 1000; ///< 队列积压检测间隔（毫秒）
     float latency_warn_threshold_ms   = 100.0f; ///< 推理延迟警告阈值（毫秒）
+
+    /// 0 selects local ncnn. A positive port selects the loopback MuseTalk 1.5 service.
+    int musetalk_port = 0;
+    int musetalk_timeout_ms = 1500;
 };
 
 // ============================================================================

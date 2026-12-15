@@ -113,6 +113,27 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    if (const char* port = std::getenv("DH_MUSETALK_PORT")) {
+        const auto end = port + std::strlen(port);
+        auto parsed = std::from_chars(port, end, sdk_config.musetalk_port);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || sdk_config.musetalk_port < 1
+            || sdk_config.musetalk_port > 65535 || std::getenv("DH_LIPSYNC_DIR")
+            || std::getenv("DH_FACE_SIZE")) {
+            std::cerr << "Set DH_MUSETALK_PORT to 1..65535 and unset DH_LIPSYNC_DIR and DH_FACE_SIZE\n";
+            return 2;
+        }
+        if (const char* timeout = std::getenv("DH_MUSETALK_TIMEOUT_MS")) {
+            const auto last = timeout + std::strlen(timeout);
+            auto ms = std::from_chars(timeout, last, sdk_config.musetalk_timeout_ms);
+            if (ms.ec != std::errc{} || ms.ptr != last || sdk_config.musetalk_timeout_ms <= 0) {
+                std::cerr << "Invalid DH_MUSETALK_TIMEOUT_MS\n";
+                return 2;
+            }
+        }
+        sdk_config.lipsync_model_dir.clear();
+        sdk_config.infer_queue_size = 3;
+        std::cout << "MuseTalk 1.5 on localhost, 256x256 at 25 fps target\n";
+    }
     sdk_config.enable_frame_pacing = false;
     sdk_config.output_queue_size = 30;
     DigitalHumanSDK sdk;
@@ -261,6 +282,16 @@ int main(int argc, char** argv) {
 
     session.Stop(true);
     sdk.Stop();
+    if (sdk_config.musetalk_port) {
+        const auto model = sdk.GetMetrics();
+        std::cout << "MuseTalk requests=" << model.inference_count
+                  << " failures=" << model.frames_skipped
+                  << " mean_infer_ms=" << model.avg_inference_ms << '\n';
+        if (model.inference_count <= model.frames_skipped) {
+            std::cerr << "[FAIL] no successful MuseTalk inference\n";
+            return 1;
+        }
+    }
     const media::StreamPublisherMetrics metrics = publisher.GetMetrics();
     if (!bridge.GetLastError().empty() || metrics.video_frames_encoded <= 0
         || metrics.audio_frames_encoded <= 0 || metrics.packets_written <= 0) {

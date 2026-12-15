@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 #include <string>
 #include <opencv2/core.hpp>
 #include <mat.h>
@@ -142,10 +143,13 @@ using ProcessedFacePacket   = Packet<ProcessedFaceData>;        ///< 处理后�
 
 /// @brief 推理输出数据，包含 Wav2Lip 模型输出和关联的原始人脸数据
 struct InferenceOutputData {
-    ncnn::Mat          model_output;      ///< Wav2Lip 模型输出 (RGB float)
+    ncnn::Mat          model_output;      ///< 口型模型输出 (RGB float)
     ProcessedFaceData  face_data;         ///< 关联的人脸数据（用于下游融合）
 
-    bool IsValid() const { return !model_output.empty(); }
+    bool passthrough = false;
+    bool IsValid() const {
+        return passthrough ? !face_data.original_face.empty() : !model_output.empty();
+    }
 };
 
 using InferenceOutputPacket = Packet<InferenceOutputData>;       ///< 模型推理输出（含人脸数据）
@@ -188,12 +192,15 @@ using OutputFramePacket  = Packet<cv::Mat>;                      ///< 最终输�
 // 推理任务（组合 Mel 特征 + 人脸数据）
 // ============================================================================
 
-/// @brief 推理任务，包含 Mel 特征和对齐人脸数据
+/// @brief 推理任务，包含音频输入和对齐人脸数据
 struct InferenceTask {
     MelFeaturePacket      mel;               ///< Mel 频谱特征
     ProcessedFacePacket   face;              ///< 对齐人脸 + 遮罩 + M_inv
     int                   retry_count  = 0;  ///< 当前重试次数
     int64_t               enqueue_ms   = 0;  ///< 入队时间戳（毫秒）
+
+    // MuseTalk uses timestamped mono PCM instead of Wav2Lip Mel values.
+    std::vector<int16_t> pcm_window;
 
     static constexpr int kMaxRetries = 3;
 

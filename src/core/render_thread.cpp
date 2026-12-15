@@ -108,7 +108,7 @@ struct RenderThread::Impl {
      * 内执行，大图下的渲染耗时降低一个数量级。
      */
     cv::Mat RenderFrame(const RenderTaskData& data) {
-        if (!output_processor_) {
+        if (!output_processor_ || data.model_output.empty()) {
             return data.original_face.clone();
         }
 

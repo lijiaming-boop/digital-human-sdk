@@ -9,6 +9,7 @@
 #include <opencv2/imgproc.hpp>
 
 #include "core/face_detector.h"
+#include "model/musetalk_client.h"
 #include "core/face_aligner.h"
 #include "core/face_mask_generator.h"
 #include "digital_human/log_macros.h"
@@ -23,6 +24,34 @@ using digital_human::core::FaceMaskGenerator;
 // ============================================================================
 // Impl 结构体
 // ============================================================================
+
+// MuseTalk v1.5 uses a landmark-bounded crop with a small chin margin.
+// Pixel-centre offsets below invert OpenCV resize, including non-square boxes.
+static FaceAlignerResult CropMuseFace(const cv::Mat& frame,
+                                      const std::vector<cv::Point2f>& landmarks,
+                                      const cv::Rect& detection) {
+    FaceAlignerResult result;
+    if (landmarks.size() != 68 || frame.type() != CV_8UC3) return result;
+    const auto bounds = cv::boundingRect(landmarks);
+    const int bottom = bounds.br().y;
+    const int top = cvRound(2 * landmarks[29].y) - bottom;
+    cv::Rect box(bounds.x, top, bounds.width, bottom - top + 10);
+    const cv::Rect canvas({}, frame.size());
+    box &= canvas;
+    if (box.width < 8 || box.height < 8) box = detection & canvas;
+    if (box.empty()) return result;
+
+    const int side = model::kMuseSide;
+    cv::resize(frame(box), result.aligned_face, {side, side}, 0, 0, cv::INTER_LANCZOS4);
+    const double sx = double(box.width) / side, sy = double(box.height) / side;
+    result.M_inv = (cv::Mat_<double>(2, 3) <<
+        sx, 0., box.x + (sx - 1.) * .5, 0., sy, box.y + (sy - 1.) * .5);
+    cv::invertAffineTransform(result.M_inv, result.M);
+    cv::transform(landmarks, result.landmarks, result.M);
+    result.face_rect = box;
+    result.valid = true;
+    return result;
+}
 
 struct VideoProcessor::Impl {
     // ---- 配置 ----
@@ -132,8 +161,9 @@ struct VideoProcessor::Impl {
                     static_cast<float>(pt.y));
             }
 
-            auto align_result = face_aligner.alignByRect(
-                frame, landmarks_f, config.face_size, *max_face);
+            auto align_result = config.musetalk_crop
+                ? CropMuseFace(frame, landmarks_f, *max_face)
+                : face_aligner.alignByRect(frame, landmarks_f, config.face_size, *max_face);
 
             if (!align_result.valid) {
                 result.header.status = StatusCode::SKIP;
@@ -142,7 +172,7 @@ struct VideoProcessor::Impl {
 
             // Landmarks and the inverse transform use the model's native grid.
             auto precise_mask = face_mask_gen.generateMouthAlpha(
-                align_result.landmarks, config.face_size);
+                align_result.landmarks, align_result.aligned_face.rows);
 
             cv::Mat final_mask;
             if (!precise_mask.empty() && cv::countNonZero(precise_mask) > 0) {

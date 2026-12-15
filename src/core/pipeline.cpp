@@ -12,6 +12,8 @@
 #include "digital_human/log_macros.h"
 
 #include "core/audio_processor.h"
+#include "core/musetalk_pcm.h"
+#include "model/musetalk_client.h"
 #include "core/video_processor.h"
 #include "core/inference_worker.h"
 #include "core/render_thread.h"
@@ -75,6 +77,7 @@ struct Pipeline::Impl {
 
     // ---- 独立处理线程实例 ----
     std::unique_ptr<AudioProcessor>      audio_processor;
+    std::unique_ptr<MuseTalkPcm>        muse_pcm;
     std::unique_ptr<VideoProcessor>      video_processor;
     std::unique_ptr<InferenceWorker>     inference_worker;
     std::unique_ptr<RenderThread>        render_thread;
@@ -185,6 +188,14 @@ struct Pipeline::Impl {
     // ========================================================================
 
     bool InitCoreModules() {
+        if (config.musetalk_port) {
+            std::string error;
+            if (!model::MuseTalkReady(config.musetalk_port, config.musetalk_timeout_ms, error)) {
+                DH_LOG_ERROR("pipeline") << "MuseTalk initialization failed: " << error;
+                return false;
+            }
+            muse_pcm = std::make_unique<MuseTalkPcm>();
+        }
         if (!model_inferencer.SetFaceSize(config.face_size)
             || !output_processor.ConfigureSuperResolution(
                 config.lip_super_resolution_model, config.face_size)) {
@@ -213,20 +224,23 @@ struct Pipeline::Impl {
     void CreateWorkers() {
 
         // ---- AudioProcessor (队列模式) ----
-        audio_processor = std::make_unique<AudioProcessor>("AudioProcessor");
-        AudioProcessorConfig ap_cfg;
-        ap_cfg.sample_rate = config.audio_sample_rate;
-        ap_cfg.frame_size  = config.audio_frame_size;
-        ap_cfg.hop_size    = config.audio_hop_size;
-        ap_cfg.channels    = config.audio_channels;
-        audio_processor->SetConfig(ap_cfg);
-        audio_processor->SetInputQueue(&audio_raw_queue);
-        audio_processor->SetOutputQueue(&mel_feature_queue);
+        if (!muse_pcm) {
+            audio_processor = std::make_unique<AudioProcessor>("AudioProcessor");
+            AudioProcessorConfig ap_cfg;
+            ap_cfg.sample_rate = config.audio_sample_rate;
+            ap_cfg.frame_size  = config.audio_frame_size;
+            ap_cfg.hop_size    = config.audio_hop_size;
+            ap_cfg.channels    = config.audio_channels;
+            audio_processor->SetConfig(ap_cfg);
+            audio_processor->SetInputQueue(&audio_raw_queue);
+            audio_processor->SetOutputQueue(&mel_feature_queue);
+        }
 
         // ---- VideoProcessor ----
         video_processor = std::make_unique<VideoProcessor>("VideoProcessor");
         VideoProcessorConfig vp_cfg;
         vp_cfg.face_size = config.face_size;
+        vp_cfg.musetalk_crop = muse_pcm != nullptr;
         video_processor->SetConfig(vp_cfg);
         video_processor->SetInputQueue(&video_raw_queue);
         video_processor->SetOutputQueue(&processed_face_queue);
@@ -238,6 +252,8 @@ struct Pipeline::Impl {
         inference_worker = std::make_unique<InferenceWorker>("InferenceWorker");
         InferenceWorkerConfig iw_cfg;
         iw_cfg.pop_timeout_ms = config.pop_timeout_ms;
+        iw_cfg.musetalk_port = config.musetalk_port;
+        iw_cfg.musetalk_timeout_ms = config.musetalk_timeout_ms;
         inference_worker->SetConfig(iw_cfg);
         inference_worker->SetModelInferencer(&model_inferencer);
         inference_worker->SetInputQueue(&inference_task_queue);
@@ -263,7 +279,7 @@ struct Pipeline::Impl {
         worker_registry.Add("InferenceWorker", inference_worker.get());
         worker_registry.Add("AVMatcher", matcher_thread.get());
         worker_registry.Add("VideoProcessor", video_processor.get());
-        worker_registry.Add("AudioProcessor", audio_processor.get());
+        if (audio_processor) worker_registry.Add("AudioProcessor", audio_processor.get());
     }
 
     // ========================================================================
@@ -342,6 +358,21 @@ struct Pipeline::Impl {
                         std::memory_order_relaxed);
                     ctx.video_process_count.fetch_add(
                         1, std::memory_order_relaxed);
+                }
+
+                if (ctx.muse_pcm) {
+                    InferenceTask task;
+                    const auto status = ctx.muse_pcm->Read(face_pkt.header.pts_ms, task.pcm_window);
+                    if (status == MuseTalkPcm::Result::Stopped) break;
+                    if (status == MuseTalkPcm::Result::Expired) {
+                        ctx.av_match_miss_count.fetch_add(1, std::memory_order_relaxed);
+                        continue;
+                    }
+                    ctx.av_match_count.fetch_add(1, std::memory_order_relaxed);
+                    task.mel.InheritHeader(face_pkt.header);
+                    task.face = std::move(face_pkt);
+                    ctx.inference_task_queue.Push(std::move(task));
+                    continue;
                 }
 
                 // ---- 2. 该视频帧对应的 mel 窗口起始序号 ----
@@ -557,7 +588,12 @@ bool Pipeline::Init(const PipelineConfig& config) {
         return false;
     }
 
+    if (config.musetalk_port && (config.musetalk_port < 1 || config.musetalk_port > 65535
+        || config.musetalk_timeout_ms <= 0 || config.audio_sample_rate != 16000
+        || config.audio_channels != 1 || config.target_fps != 25.0)) return false;
     impl_->config = config;
+    if (config.musetalk_port) impl_->config.face_size = model::kMuseSide;
+    impl_->muse_pcm.reset();
 
     // 限制 OpenCV 并行线程数：本 SDK 的 OpenCV 操作均为小图（96×96~ROI 几百像素），
     // 线程过多同步开销大于收益，且会与 ncnn 推理线程争抢 CPU 核
@@ -644,6 +680,7 @@ bool Pipeline::Stop(int timeout_ms) {
         impl_->video_processor->MarkInputEOS();
     }
 
+    if (impl_->muse_pcm) impl_->muse_pcm->End(true);
     impl_->audio_raw_queue.Stop();
     impl_->mel_feature_queue.Stop();
     impl_->video_raw_queue.Stop();
@@ -697,9 +734,11 @@ bool Pipeline::PushAudio(const std::vector<float>& pcm_data, int64_t pts_ms) {
         || !impl_->running.load(std::memory_order_acquire)) {
         return false;
     }
+    if (impl_->muse_pcm && !impl_->muse_pcm->Push(pcm_data, pts_ms)) return false;
     impl_->audio_packets_in.fetch_add(1, std::memory_order_relaxed);
     impl_->total_audio_samples.fetch_add(pcm_data.size(),
         std::memory_order_relaxed);
+    if (impl_->muse_pcm) return true;
     auto pkt = AudioRawPacket::Make(pcm_data, pts_ms,
                                     impl_->audio_packets_in.load());
     return impl_->audio_raw_queue.Push(std::move(pkt));
@@ -719,7 +758,9 @@ bool Pipeline::PushVideo(const cv::Mat& frame, int64_t pts_ms) {
 }
 
 void Pipeline::MarkAudioEOS() {
-    if (!impl_->initialized.load(std::memory_order_acquire) || !impl_->audio_processor) {
+    if (!impl_->initialized.load(std::memory_order_acquire)) return;
+    if (impl_->muse_pcm) {
+        impl_->muse_pcm->End();
         return;
     }
     // 结束语义由 AudioProcessor 承担：它排空全部积压并发出 MelFeaturePacket::EOS，
@@ -936,7 +977,7 @@ bool Pipeline::InitModelInferencer(const std::string& model_dir) {
     std::lock_guard<std::mutex> lifecycle_lock(impl_->lifecycle_mutex);
     return !impl_->running.load(std::memory_order_acquire)
         && !impl_->stop_requested.load(std::memory_order_acquire)
-        && impl_->model_inferencer.Init(model_dir);
+        && !impl_->muse_pcm && impl_->model_inferencer.Init(model_dir);
 }
 
 bool Pipeline::InitModelInferencer(const std::string& param_path,
@@ -944,19 +985,19 @@ bool Pipeline::InitModelInferencer(const std::string& param_path,
     std::lock_guard<std::mutex> lifecycle_lock(impl_->lifecycle_mutex);
     return !impl_->running.load(std::memory_order_acquire)
         && !impl_->stop_requested.load(std::memory_order_acquire)
-        && impl_->model_inferencer.Init(param_path, bin_path);
+        && !impl_->muse_pcm && impl_->model_inferencer.Init(param_path, bin_path);
 }
 
 bool Pipeline::EnableGPU(bool enable) {
     std::lock_guard<std::mutex> lifecycle_lock(impl_->lifecycle_mutex);
     return !impl_->running.load(std::memory_order_acquire)
         && !impl_->stop_requested.load(std::memory_order_acquire)
-        && impl_->model_inferencer.EnableGPU(enable);
+        && !impl_->muse_pcm && impl_->model_inferencer.EnableGPU(enable);
 }
 
 bool Pipeline::IsGPUEnabled() const {
     std::lock_guard<std::mutex> lifecycle_lock(impl_->lifecycle_mutex);
-    return impl_->model_inferencer.IsGPUEnabled();
+    return !impl_->muse_pcm && impl_->model_inferencer.IsGPUEnabled();
 }
 
 void Pipeline::SetCalibrationDumpDirectory(const std::string& directory,

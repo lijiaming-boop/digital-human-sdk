@@ -120,6 +120,7 @@ add_library(dh_runtime STATIC
     audio/streaming_vad.cpp
     # model inference
     model/model_inferencer.cpp
+    model/musetalk_client.cpp
     model/model_loader.cpp
     model/output_processor.cpp
     # core pipeline (不含 sdk_entry，该文件属于 facade)
@@ -147,6 +148,10 @@ target_include_directories(dh_runtime PUBLIC ${DH_INCLUDE_DIR})
 target_include_directories(dh_runtime PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dh_runtime
     PUBLIC ${OpenCV_LIBS} ncnn OpenMP::OpenMP_CXX)
+if(TARGET dh_network)
+    target_compile_definitions(dh_runtime PRIVATE DH_MUSETALK_HTTP=1)
+    target_link_libraries(dh_runtime PRIVATE dh_network)
+endif()
 if(TARGET opencv_dnn_superres)
     target_compile_definitions(dh_runtime PRIVATE DH_HAS_SUPERRES=1)
     target_link_libraries(dh_runtime PUBLIC opencv_dnn_superres)

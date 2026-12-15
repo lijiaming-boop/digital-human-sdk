@@ -28,6 +28,7 @@ struct HttpRequest {
     int max_redirects = 0;
     /// 可选的响应 Content-Type 前置校验；返回 false 时在读取 body 前中止。
     std::function<bool(const std::string&)> content_type_validator;
+    bool disable_proxy = false;  ///< Keep local media off environment HTTP proxies.
 };
 
 struct HttpResponseInfo {

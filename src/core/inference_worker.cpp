@@ -15,6 +15,7 @@
 #include <opencv2/imgproc.hpp>
 
 #include "model/model_inferencer.h"
+#include "model/musetalk_client.h"
 #include "digital_human/log_macros.h"
 
 namespace digital_human {
@@ -386,7 +387,7 @@ struct InferenceWorker::Impl {
         DH_LOG_ERROR("inference_worker") << "推理失败"
                   << " pts=" << task.mel.header.pts_ms << "ms"
                   << " seq=" << task.mel.header.seq_id
-                  << " retry=" << task.retry_count << "/" << task.kMaxRetries
+                  << " retry=" << task.retry_count << "/" << (config.musetalk_port ? 0 : task.kMaxRetries)
                   << " 原因: " << reason;
     }
 };
@@ -475,7 +476,7 @@ void InferenceWorker::Run() {
         return;
     }
 
-    if (!impl_->model_) {
+    if (!impl_->model_ && !impl_->config.musetalk_port) {
         LogInfo("模型推理器未设置，将透传所有任务");
     }
 
@@ -548,6 +549,30 @@ void InferenceWorker::Run() {
         auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
         impl_->CheckBacklog(now);
+
+        if (impl_->config.musetalk_port) {
+            // A timed-out live frame must not enter the ncnn retry queue.
+            const auto begin = std::chrono::steady_clock::now();
+            std::string error;
+            auto generated = model::MuseTalkInfer(
+                impl_->config.musetalk_port, impl_->config.musetalk_timeout_ms,
+                task.face.payload.aligned_face, task.pcm_window,
+                [this] { return IsStopping(); }, error);
+            if (IsStopping()) break;
+            const double elapsed = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - begin).count();
+            const bool ok = !generated.empty();
+            impl_->UpdateStats(elapsed, ok);
+            if (!ok) impl_->LogFailure(task, error + ", displaying original frame");
+            InferenceOutputPacket packet;
+            packet.InheritHeader(task.face.header);
+            packet.header.cost_ms = elapsed;
+            packet.payload.model_output = std::move(generated);
+            packet.payload.face_data = std::move(task.face.payload);
+            packet.payload.passthrough = !ok;
+            impl_->output_queue_->Push(std::move(packet));
+            continue;
+        }
 
         // ---- 6. 执行推理 ----
         ncnn::Mat output;

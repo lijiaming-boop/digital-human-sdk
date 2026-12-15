@@ -126,6 +126,10 @@ struct SDKConfig {
 
     /// 可选 FSRCNN x2 TensorFlow 模型。留空时不依赖 OpenCV contrib。
     std::string lip_super_resolution_model;
+
+    /// 0 selects local ncnn. A positive port selects the loopback MuseTalk 1.5 service.
+    int musetalk_port = 0;
+    int musetalk_timeout_ms = 1500;
 };
 
 // ============================================================================

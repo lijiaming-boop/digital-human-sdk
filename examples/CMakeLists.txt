@@ -103,6 +103,7 @@ dh_add_example(perf_p1_strategy         perf_p1_strategy.cpp)
 
 ############################## HTTP 适配器测试（需要 libcurl + HTTP 模块）
 if(DIGITAL_HUMAN_ENABLE_HTTP AND CURL_FOUND)
+    dh_add_example(musetalk_smoke           musetalk_smoke.cpp)
     dh_add_example(http_service_client_test   http_service_client_test.cpp)
     dh_add_example(llama_cpp_client_test      llama_cpp_client_test.cpp)
 endif()
