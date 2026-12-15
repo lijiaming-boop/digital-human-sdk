@@ -34,6 +34,8 @@ omegaconf==2.3.0 opencv-python-headless==4.9.0.80 ffmpeg-python==0.2.0
 imageio==2.31.1 imageio-ffmpeg==0.5.1 huggingface-hub==0.30.2 kornia==0.8.0
 insightface==0.7.3 onnxruntime-gpu==1.21.0 DeepCache==0.1.1
 matplotlib==3.9.4 soundfile==0.13.1 albumentations==1.4.3 onnx==1.17.0
+more-itertools==10.5.0 protobuf==5.29.5 scipy==1.13.1 pillow==10.4.0
+scikit-image==0.24.0 scikit-learn==1.5.2 pandas==2.2.3
 """.split()
 
 
@@ -80,7 +82,19 @@ def unpack(source, root, sample):
 
 
 def run(args, **kwargs):
-    subprocess.run(args, check=True, timeout=kwargs.pop("timeout", 900), **kwargs)
+    # Notebook kernels do not reliably forward a subprocess's native stderr.
+    # Include the failing stage and its diagnostic, without dumping the env.
+    env = kwargs.pop("env", os.environ.copy())
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    env["PYTHONNOUSERSITE"] = "1"
+    proc = subprocess.run(args, timeout=kwargs.pop("timeout", 900), env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors="replace", **kwargs)
+    if proc.returncode:
+        for line in proc.stdout[-3800:].splitlines():
+            print("Stage error:", line[:350], flush=True)
+        proc.check_returncode()
 
 
 def setup(root):
@@ -98,11 +112,14 @@ def setup(root):
     if not py.exists():
         run(["uv", "venv", "--python", "3.11", root / "env"])
     install = ["uv", "pip", "install", "--python", py]
-    run(install + ["setuptools==75.8.0", "wheel", "Cython==3.0.12", "numpy==1.26.4"])
+    print("Preparing isolated Python environment", flush=True)
+    run(install + ["setuptools==75.8.0", "wheel", "pip", "Cython==3.0.12", "numpy==1.26.4"])
     run(install + ["--no-build-isolation-package", "insightface", *DEPS])
-    run([py, "-c", "import torch, onnxruntime as ort, scripts.inference; "
-         "assert 'A100' in torch.cuda.get_device_name() and 'CUDAExecutionProvider' in ort.get_available_providers()"],
-        cwd=repo)
+    print("Preparing CUDA and inference modules", flush=True)
+    run([py, "-c", "import torch, onnxruntime as ort; "
+         "assert 'A100' in torch.cuda.get_device_name() and 'CUDAExecutionProvider' in ort.get_available_providers(), "
+         "(torch.__version__, ort.get_available_providers())"], cwd=repo)
+    run([py, "-c", "import scripts.inference"], cwd=repo)
     checkpoints = repo / "checkpoints"
     for path, prefix, files in (
         (checkpoints, f"ByteDance/LatentSync-1.6/resolve/{MODEL}", WEIGHTS),
