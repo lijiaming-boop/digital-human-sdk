@@ -55,6 +55,9 @@ struct PipelineConfig {
     // ---- 超时 ----
     int    pop_timeout_ms         = 100;      ///< 队列弹出超时（毫秒）
     int    shutdown_timeout_ms    = 2000;     ///< 关闭超时（毫秒）
+
+    /// 可选 FSRCNN x2 TensorFlow 模型。留空时不依赖 OpenCV contrib。
+    std::string lip_super_resolution_model;
 };
 
 // ============================================================================

@@ -18,7 +18,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(400, "invalid JSON")
             return
 
-        if self.path == "/v1/chat/completions":
+        if self.path in ("/v1/chat/completions", "/standard/chat/completions"):
             messages = request.get("messages", [])
             valid = (
                 messages
@@ -28,6 +28,12 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 is False
             )
+            if self.path == "/standard/chat/completions":
+                valid = (
+                    messages and messages[-1].get("role") == "user"
+                    and "chat_template_kwargs" not in request
+                    and "cache_prompt" not in request
+                )
             if not valid:
                 self.send_error(400, "invalid llama.cpp request")
                 return

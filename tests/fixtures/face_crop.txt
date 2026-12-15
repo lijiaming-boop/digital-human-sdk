@@ -1,0 +1,5 @@
+7767517
+3 3
+Input audio 0 1 audio_sequences
+Input face 0 1 face_sequences
+Crop crop 1 1 face_sequences output 0=0 1=0 2=3 3=-233 4=-233 5=3

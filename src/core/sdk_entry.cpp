@@ -217,6 +217,7 @@ struct DigitalHumanSDK::Impl {
         p.audio_hop_size          = cfg.audio_hop_size;
         p.target_fps              = cfg.target_fps;
         p.face_size               = cfg.face_size;
+        p.lip_super_resolution_model = cfg.lip_super_resolution_model;
         p.sync_threshold_ms       = cfg.sync_threshold_ms;
         p.max_drift_ms            = cfg.max_drift_ms;
         p.av_match_threshold_ms   = cfg.av_match_threshold_ms;
@@ -266,7 +267,7 @@ SDKError DigitalHumanSDK::Init(const SDKConfig& config) {
     if (config.audio_sample_rate <= 0 || config.audio_channels <= 0
         || config.audio_frame_size <= 0 || config.audio_hop_size <= 0
         || config.audio_hop_size > config.audio_frame_size
-        || config.face_size <= 0 || config.target_fps <= 0.0
+        || config.face_size < 32 || config.face_size > 1024 || config.target_fps <= 0.0
         || config.sync_threshold_ms < 0.0 || config.max_drift_ms < 0.0
         || config.max_drift_ms < config.sync_threshold_ms
         || config.av_match_threshold_ms < 0.0
@@ -288,6 +289,10 @@ SDKError DigitalHumanSDK::Init(const SDKConfig& config) {
     impl_->pipeline = std::make_unique<core::Pipeline>();
     if (!impl_->pipeline->Init(impl_->ToPipelineConfig(config))) {
         impl_->pipeline.reset();
+        if (!config.lip_super_resolution_model.empty()) {
+            return impl_->Fail(SDKError::MODEL_LOAD_FAILED,
+                               "Init: check FSRCNN x2 model and OpenCV dnn_superres support");
+        }
         return impl_->Fail(SDKError::UNKNOWN,
                            "Init: Pipeline initialization failed");
     }

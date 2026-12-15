@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <string>
 #include <mat.h>
 #include <opencv2/core.hpp>
 #include "digital_human/export.h"
@@ -13,10 +14,10 @@ namespace model {
  *
  * 负责将模型推理输出的 ncnn::Mat (RGB float) 转换为 OpenCV 图像，
  * 逆变换回原始图像坐标空间，与原始人脸进行口唇区域融合，
- * 最后进行锐化和色彩融合后处理。
+ * 支持口型超分和边缘色彩校正。
  *
  * 处理流程：
- *   ncnn::Mat → cv::Mat (BGR uint8) → 逆变换 → 口唇融合 → 锐化 → 色彩融合
+ *   ncnn::Mat → cv::Mat (BGR uint8) → 超分或锐化 → 逆变换 → 边缘校色 → 口唇融合
  *
  * 采用 PIMPL（Pointer to Implementation）模式。
  */
@@ -28,6 +29,10 @@ public:
     OutputProcessor& operator=(const OutputProcessor&) = delete;
     OutputProcessor(OutputProcessor&&) noexcept;
     OutputProcessor& operator=(OutputProcessor&&) noexcept;
+
+    /// Load and warm up an optional FSRCNN x2 graph before rendering.
+    /// An empty path disables neural upscaling. Invalid graphs fail explicitly.
+    bool ConfigureSuperResolution(const std::string& path, int face_size = 96);
 
     // ==================== 格式转换 ====================
 
@@ -53,7 +58,7 @@ public:
      * @brief 将生成的人脸从对齐空间映射回原始图像空间
      *
      * 使用 FaceAligner 的 M_inv 矩阵进行逆仿射变换，
-     * 将 96×96 的对齐人脸映射回原始图像的坐标系。
+     * 将 原生尺寸的对齐人脸映射回原始图像的坐标系。
      *
      * @param processed_face 生成的人脸图像 (BGR uint8)
      * @param M_inv          逆仿射变换矩阵 2×3（来自 FaceAligner）
@@ -149,12 +154,12 @@ public:
      * 内执行，最后将 ROI 贴回原图。大图（如 1920×1384）下渲染耗时
      * 与全图处理相比可降低一个数量级。
      *
-     * ROI 由 M_inv 将 96×96 对齐人脸四角投影到原图坐标后取包围盒，
+     * ROI 由 M_inv 将 原生尺寸对齐人脸四角投影到原图坐标后取包围盒，
      * 再向外扩展 margin_ratio 得到；face_rect 提供额外约束（可为空）。
      *
      * @param model_output 模型输出的 ncnn::Mat
      * @param original_face 原始人脸图像 (BGR uint8)
-     * @param face_mask     口唇区域遮罩 (CV_32FC1，96×96 对齐空间或全图)
+     * @param face_mask     口唇区域遮罩 (CV_32FC1，原生尺寸对齐空间或全图)
      * @param M_inv         逆仿射变换矩阵
      * @param face_rect     人脸在原图中的矩形（可空，仅作 ROI 参考）
      * @param margin_ratio  ROI 外扩比例（默认 0.25）

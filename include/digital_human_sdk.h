@@ -123,6 +123,9 @@ struct SDKConfig {
     // ---- 文件处理流量控制 ----
     int    file_audio_lead_ms   = 300;   ///< ProcessFile 中音频最多领先已提交视频的时长（ms）
     int    file_stall_timeout_ms = 30000; ///< ProcessFile 无输出进展超时（ms）
+
+    /// 可选 FSRCNN x2 TensorFlow 模型。留空时不依赖 OpenCV contrib。
+    std::string lip_super_resolution_model;
 };
 
 // ============================================================================

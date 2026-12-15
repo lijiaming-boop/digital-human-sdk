@@ -124,7 +124,7 @@ struct InferenceWorker::Impl {
 
     // ---- 人脸张量缓存（拟合场景：同一对齐人脸反复推理，仅在 worker 线程访问） ----
     mutable ncnn::Mat     cached_face_tensor_;
-    mutable const uchar*  cached_face_ptr_ = nullptr;
+    mutable cv::Mat       cached_face_;  // Keep storage alive across allocator reuse.
     mutable int           cached_face_w_   = 0;
     mutable int           cached_face_h_   = 0;
     std::filesystem::path calibration_dump_dir_;
@@ -191,7 +191,7 @@ struct InferenceWorker::Impl {
         const int h = face.rows;
 
         // 缓存命中：同一图像数据（VideoProcessor 人脸缓存复用同一 Mat）
-        if (cached_face_ptr_ == face_in.data
+        if (cached_face_.data == face_in.data
             && cached_face_w_ == w && cached_face_h_ == h
             && !cached_face_tensor_.empty()) {
             return cached_face_tensor_;
@@ -222,7 +222,7 @@ struct InferenceWorker::Impl {
 
         // 写缓存
         cached_face_tensor_ = out;
-        cached_face_ptr_    = face_in.data;
+        cached_face_        = face_in;
         cached_face_w_      = w;
         cached_face_h_      = h;
         return out;

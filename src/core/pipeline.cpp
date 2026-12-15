@@ -185,6 +185,12 @@ struct Pipeline::Impl {
     // ========================================================================
 
     bool InitCoreModules() {
+        if (!model_inferencer.SetFaceSize(config.face_size)
+            || !output_processor.ConfigureSuperResolution(
+                config.lip_super_resolution_model, config.face_size)) {
+            DH_LOG_ERROR("pipeline") << "Invalid lip model or super-resolution configuration";
+            return false;
+        }
         SyncConfig sync_cfg;
         sync_cfg.audio_sample_rate = config.audio_sample_rate;
         sync_cfg.sync_threshold_ms = config.sync_threshold_ms;
@@ -537,7 +543,7 @@ bool Pipeline::Init(const PipelineConfig& config) {
     if (config.audio_sample_rate <= 0 || config.audio_channels <= 0
         || config.audio_frame_size <= 0 || config.audio_hop_size <= 0
         || config.audio_hop_size > config.audio_frame_size
-        || config.face_size <= 0 || config.target_fps <= 0.0
+        || config.face_size < 32 || config.face_size > 1024 || config.target_fps <= 0.0
         || config.sync_threshold_ms < 0.0 || config.max_drift_ms < 0.0
         || config.max_drift_ms < config.sync_threshold_ms
         || config.av_match_threshold_ms < 0.0

@@ -33,10 +33,12 @@ public:
                               int blur_sigma = 35);
 
     /**
-     * @brief 生成 96x96 对齐空间下的精细嘴部 alpha mask
-     * @param landmarks_96 已经映射到 96x96 空间的 68 点
+     * @brief 生成对齐空间下的精细嘴部 alpha mask
+     * @param landmarks 已映射至对齐空间的 68 点
+     * @param side 对齐人脸边长
      * @return CV_32FC1，范围 0.0~1.0
      */
+    cv::Mat generateMouthAlpha(const std::vector<cv::Point2f>& landmarks, int side);
     cv::Mat generatePreciseMouthAlphaMask96(const std::vector<cv::Point2f>& landmarks_96);
 
     /**

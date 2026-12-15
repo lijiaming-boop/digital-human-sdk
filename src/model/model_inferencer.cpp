@@ -129,8 +129,7 @@ struct ModelInferencer::Impl {
     static constexpr int kAudioW = 16;
     static constexpr int kAudioH = 80;
     static constexpr int kAudioC = 1;
-    static constexpr int kFaceW  = 96;
-    static constexpr int kFaceH  = 96;
+    int face_size = 96;
     static constexpr int kFaceC  = 6;
 
     // ---- Benchmark 参数 ----
@@ -244,20 +243,27 @@ struct ModelInferencer::Impl {
         return true;
     }
 
+    bool ValidOutput(const ncnn::Mat& out) const {
+        // SD exports can include horizontal padding (e.g. 448x96).
+        return !out.empty() && out.dims == 3 && out.c == 3
+            && out.elempack == 1 && out.elemsize == sizeof(float)
+            && out.h == face_size && out.w >= face_size;
+    }
+
     bool WarmupCurrentNet() {
         ncnn::Mat audio_in(kAudioW, kAudioH, kAudioC);
-        ncnn::Mat face_in(kFaceW, kFaceH, kFaceC);
+        ncnn::Mat face_in(face_size, face_size, kFaceC);
         audio_in.fill(0.0f);
         face_in.fill(0.0f);
 
         ncnn::Extractor ex = net.create_extractor();
-        ex.input(kAudioInput, audio_in);
-        ex.input(kFaceInput, face_in);
+        if (ex.input(kAudioInput, audio_in) != 0 ||
+            ex.input(kFaceInput, face_in) != 0) return false;
         ncnn::Mat warmup_out;
         const int ret = ex.extract(kOutputName, warmup_out);
-        if (ret != 0 || warmup_out.empty()) {
+        if (ret != 0 || !ValidOutput(warmup_out)) {
             DH_LOG_ERROR("model.inferencer") << "warmup inference failed (ret=" << ret
-                      << ", output_empty=" << warmup_out.empty() << ")";
+                      << ", expected side=" << face_size << ", got " << warmup_out.w << "x" << warmup_out.h << "x" << warmup_out.c << ")";
             return false;
         }
         return true;
@@ -294,35 +300,14 @@ struct ModelInferencer::Impl {
             DH_LOG_WARN("model.inferencer") << "GPU unavailable; falling back to CPU";
         }
 
-        // ---- warmup ----
-        ncnn::Mat audio_in(kAudioW, kAudioH, kAudioC);
-        ncnn::Mat face_in(kFaceW, kFaceH, kFaceC);
-        audio_in.fill(0.0f);
-        face_in.fill(0.0f);
-
-        net.opt.num_threads = num_threads;
-        ncnn::Extractor ex = net.create_extractor();
-        ex.input(kAudioInput, audio_in);
-        ex.input(kFaceInput, face_in);
-        ncnn::Mat warmup_out;
-        int ret = ex.extract(kOutputName, warmup_out);
-        if ((ret != 0 || warmup_out.empty()) && use_gpu) {
+        if (!WarmupCurrentNet()) {
+            if (!use_gpu) return false;
             DH_LOG_WARN("model.inferencer") << "GPU warmup failed; falling back to CPU";
             vulkan_status.available = false;
             vulkan_status.enabled = false;
             vulkan_status.message = "Vulkan model warmup failed; CPU fallback selected";
-            if (loadNet(num_threads, false)) {
-                use_gpu = false;
-                ncnn::Extractor cpu_ex = net.create_extractor();
-                cpu_ex.input(kAudioInput, audio_in);
-                cpu_ex.input(kFaceInput, face_in);
-                ret = cpu_ex.extract(kOutputName, warmup_out);
-            }
-        }
-        if (ret != 0 || warmup_out.empty()) {
-            DH_LOG_ERROR("model.inferencer") << "warmup 推理失败 (ret="
-                      << ret << ")，模型可能不兼容";
-            return false;
+            use_gpu = false;
+            if (!loadNet(num_threads, false) || !WarmupCurrentNet()) return false;
         }
 
 #if NCNN_VULKAN
@@ -445,7 +430,7 @@ struct ModelInferencer::Impl {
 
         // 使用随机输入数据
         ncnn::Mat audio_in(kAudioW, kAudioH, kAudioC);
-        ncnn::Mat face_in(kFaceW, kFaceH, kFaceC);
+        ncnn::Mat face_in(face_size, face_size, kFaceC);
         audio_in.fill(0.0f);
         face_in.fill(0.0f);
 
@@ -514,8 +499,10 @@ struct ModelInferencer::Impl {
      */
     ncnn::Mat doInfer(const ncnn::Mat& audio, const ncnn::Mat& face) {
         // ---- 输入校验 ----
-        if (audio.empty() || face.empty()) {
-            DH_LOG_ERROR("model.inferencer") << "推理失败：输入数据为空";
+        if (audio.empty() || face.empty() || face.w != face_size
+            || face.h != face_size || face.c != kFaceC || face.dims != 3
+            || face.elempack != 1 || face.elemsize != sizeof(float)) {
+            DH_LOG_ERROR("model.inferencer") << "推理失败：输入为空或人脸张量规格不匹配";
             return ncnn::Mat();
         }
 
@@ -534,7 +521,7 @@ struct ModelInferencer::Impl {
         int ret = ex.extract(kOutputName, result);
         auto t1 = std::chrono::steady_clock::now();
 
-        if (ret != 0) {
+        if (ret != 0 || !ValidOutput(result)) {
             DH_LOG_ERROR("model.inferencer") << "推理失败 (ret=" << ret << ")";
             return ncnn::Mat();
         }
@@ -587,6 +574,13 @@ bool ModelInferencer::Init(const std::string& param_path,
         DH_LOG_ERROR("model.inferencer") << "初始化失败";
     }
     return ok;
+}
+
+bool ModelInferencer::SetFaceSize(int side) {
+    if (side < 32 || side > 1024) return false;
+    if (impl_->initialized) return impl_->face_size == side;
+    impl_->face_size = side;
+    return true;
 }
 
 bool ModelInferencer::IsInitialized() const {
@@ -666,22 +660,7 @@ bool ModelInferencer::EnableGPU(bool enable) {
             return false;
         }
 
-        // 尝试检测 Vulkan 支持
-        // 创建一个临时提取器检测 GPU 推理
-        impl_->net.opt.use_vulkan_compute = true;
-        impl_->net.opt.num_threads = 1;
-        ncnn::Extractor ex = impl_->net.create_extractor();
-
-        ncnn::Mat test_audio(impl_->kAudioW, impl_->kAudioH, impl_->kAudioC);
-        ncnn::Mat test_face(impl_->kFaceW, impl_->kFaceH, impl_->kFaceC);
-        test_audio.fill(0.0f);
-        test_face.fill(0.0f);
-        ex.input(impl_->kAudioInput, test_audio);
-        ex.input(impl_->kFaceInput, test_face);
-
-        ncnn::Mat out;
-        int ret = ex.extract(impl_->kOutputName, out);
-        if (ret != 0 || out.empty()) {
+        if (!impl_->WarmupCurrentNet()) {
             impl_->loadNet(impl_->num_threads, false);
             DH_LOG_ERROR("model.inferencer") << "GPU 模式不可用：Vulkan 推理失败";
             impl_->use_gpu = false;

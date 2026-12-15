@@ -154,6 +154,11 @@ struct ConversationSession::Impl {
     std::deque<SentenceJob> sentence_jobs;
     std::deque<tts::PCMChunk> audio_chunks;
     std::vector<ChatMessage> history;
+    std::string pending_user, pending_reply;
+    std::string next_transcript;
+    Transcript last_final;
+    bool video_active = false;
+    size_t completing_turns = 0;
 
     std::thread generation_thread;
     std::thread tts_thread;
@@ -217,7 +222,7 @@ struct ConversationSession::Impl {
         std::function<void(uint64_t, const std::string&)> callback;
         {
             std::unique_lock<std::mutex> lock(mutex);
-            if (turn_failed) return;
+            if (!busy || task_id != current_task_id || turn_failed) return;
             turn_failed = true;
             failure_callback_pending = true;
             cancel_current = true;
@@ -240,43 +245,89 @@ struct ConversationSession::Impl {
         cv.notify_all();
     }
 
-    /// History 预算截断（P1-3.10a）：按轮次/字符/token 三重限制裁剪历史，
-    /// 防止多轮对话导致 LLM 上下文溢出和无界内存增长。
-    /// 在持有 mutex 时调用。
-    void TrimHistory() {
-        // 1. 按轮次截断：1 轮 = 1 user + 1 assistant = 2 条消息
-        const int max_messages = config.max_history_turns * 2;
-        if (max_messages > 0
-            && static_cast<int>(history.size()) > max_messages) {
-            history.erase(history.begin(),
-                          history.begin() + (history.size() - max_messages));
-        }
-        // 2. 按字符截断：从最旧消息开始删除
-        size_t total_chars = 0;
-        for (const auto& msg : history) total_chars += msg.content.size();
-        while (total_chars > static_cast<size_t>(config.max_history_chars)
-               && history.size() > 2) {
-            total_chars -= history.front().content.size();
-            history.erase(history.begin());
-        }
-        // 3. token 估算（粗略：chars / 3.5 for CJK, chars / 4 for Latin）
-        if (config.max_history_tokens_estimate > 0) {
-            int estimated_tokens = static_cast<int>(total_chars / 3.5);
-            while (estimated_tokens > config.max_history_tokens_estimate
-                   && history.size() > 2) {
-                total_chars -= history.front().content.size();
-                history.erase(history.begin());
-                estimated_tokens = static_cast<int>(total_chars / 3.5);
+    // Called under mutex. Never leave an orphan assistant message or split UTF-8.
+    void CommitHistory() {
+        history.push_back({"user", std::move(pending_user)});
+        history.push_back({"assistant", std::move(pending_reply)});
+        size_t chars = 0, tokens = 0;
+        size_t keep = history.size();
+        while (keep >= 2) {
+            if (config.max_history_turns > 0 && (history.size() - keep) / 2
+                >= static_cast<size_t>(config.max_history_turns)) break;
+            for (size_t i = keep - 2; i < keep; ++i) {
+                size_t ascii = 0;
+                for (unsigned char c : history[i].content) {
+                    if ((c & 0xc0) == 0x80) continue;
+                    ++chars;
+                    if (c < 0x80) ++ascii;
+                    else ++tokens;
+                }
+                tokens += (ascii + 3) / 4;
             }
+            if (chars > static_cast<size_t>(config.max_history_chars)
+                || (config.max_history_tokens_estimate > 0
+                    && tokens > static_cast<size_t>(config.max_history_tokens_estimate))) break;
+            keep -= 2;
         }
+        history.erase(history.begin(), history.begin() + keep);
         MetricsRegistry::instance().record_history_length(history.size());
     }
 
-    /// Barge-in 处理（P1-3.10c）：VAD 检测到用户语音时自动打断当前回复。
-    /// 流程：取消 LLM/TTS → 清理 PCM → 重对齐时间轴 → 进入 INTERRUPTING →
-    ///       尝试完成当前 turn → 上报指标。
-    /// 仅在 enable_barge_in 且处于 PLAYING/SYNTHESIZING 时触发，
-    /// 避免在 IDLE 或已中断状态下重复触发。
+    uint64_t BeginTurn(std::string text) {
+        current_task_id = next_task_id++;
+        busy = true;
+        cancel_current = turn_failed = failure_callback_pending = false;
+        generation_done = tts_done = audio_done = false;
+        turn_audio_start_ms = audio_submitted_until_ms;
+        SetState(SessionState::GENERATING);
+        user_tasks.push_back({current_task_id, std::move(text)});
+        cv.notify_all();
+        return current_task_id;
+    }
+
+    void InterruptLocked() {
+        cancel_current = true;
+        user_tasks.clear();
+        sentence_jobs.clear();
+        audio_chunks.clear();
+        generation_done = !generation_active;
+        tts_done = !tts_active;
+        audio_done = !audio_active;
+        // Already accepted PCM cannot be retracted. Preserve monotonic media PTS.
+        SetState(SessionState::INTERRUPTING);
+        cv.notify_all();
+    }
+
+    void ReceiveTranscript(IASRClient* source, const Transcript& t) {
+        TranscriptCallback callback;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (!started || stopping || source != asr_client) return;
+            callback = callbacks.on_transcript;
+            const bool duplicate = t.end_ms > t.start_ms
+                && t.start_ms == last_final.start_ms && t.end_ms == last_final.end_ms
+                && t.text == last_final.text;
+            if (config.auto_submit_asr && t.is_final && !duplicate
+                && t.confidence >= config.min_asr_confidence && t.confidence <= 1.0
+                && t.text.find_first_not_of(" \t\r\n") != std::string::npos
+                && stop_deadline == std::chrono::steady_clock::time_point::max()) {
+                last_final = t;
+                if (!busy) {
+                    BeginTurn(t.text);
+                } else {
+                    // Bound the backlog to the most recent utterance.
+                    next_transcript = t.text;
+                    if (config.enable_barge_in && !turn_failed && !cancel_current) {
+                        InterruptLocked();
+                        MetricsRegistry::instance().record_barge_in();
+                    }
+                }
+            }
+        }
+        if (callback) callback(t);
+    }
+
+    // Cancel unsent work on VoiceStart without rewinding either media clock.
     void OnBargeIn() {
         std::unique_lock<std::mutex> lock(mutex);
         if (!config.enable_barge_in || !busy || turn_failed) return;
@@ -289,23 +340,7 @@ struct ConversationSession::Impl {
             << "barge-in triggered (state="
             << static_cast<int>(state) << ")";
 
-        // 1. 取消当前 LLM/TTS（复用 Interrupt 逻辑）
-        cancel_current = true;
-        sentence_jobs.clear();
-        audio_chunks.clear();
-        tts_done = !tts_active;
-        audio_done = !audio_active;
-
-        // 2. 重对齐音频时间轴：清除已提交音频的 PTS 基准，
-        //    使下一个 turn 从零开始，避免旧 turn 的音频残留影响同步。
-        audio_sample_cursor = 0;
-        audio_submitted_until_ms = 0;
-        turn_audio_start_ms = 0;
-        video_frame_cursor = 0;
-        next_video_pts_ms = 0;
-
-        // 3. 进入 INTERRUPTING 状态，尝试完成当前 turn
-        SetState(SessionState::INTERRUPTING);
+        InterruptLocked();
         MetricsRegistry::instance().record_barge_in();
         MaybeCompleteTurn(lock);
         cv.notify_all();
@@ -344,7 +379,7 @@ struct ConversationSession::Impl {
     }
 
     void MaybeCompleteTurn(std::unique_lock<std::mutex>& lock) {
-        if (!busy || failure_callback_pending
+        if (!busy || failure_callback_pending || video_active
             || generation_active || tts_active || audio_active
             || !generation_done || !tts_done || !audio_done
             || !user_tasks.empty() || !sentence_jobs.empty()
@@ -361,30 +396,28 @@ struct ConversationSession::Impl {
         }
 
         const uint64_t completed_id = current_task_id;
-        if (turn_failed) {
-            busy = false;
-            current_task_id = 0;
-            SetState(SessionState::FAILED);
-            auto callback = callbacks.on_turn_complete;
-            lock.unlock();
-            // 失败回合同样必须发出完成信号（事件顺序：on_error → on_turn_complete）：
-            // 依赖 on_turn_complete 串联下一轮的编排器否则会在一次失败后永久停摆。
-            if (callback) callback(completed_id);
-            lock.lock();
-            cv.notify_all();
-            return;
-        }
-        const bool was_interrupted = state == SessionState::INTERRUPTING;
+        const bool failed = turn_failed;
+        const bool interrupted = cancel_current;
+        if (!failed && !interrupted && !pending_reply.empty()) CommitHistory();
+        pending_user.clear();
+        pending_reply.clear();
         busy = false;
         cancel_current = false;
         current_task_id = 0;
-        SetState(SessionState::IDLE);
+        SetState(failed ? SessionState::FAILED : SessionState::IDLE);
+        if (!stopping && !next_transcript.empty()) {
+            BeginTurn(std::exchange(next_transcript, {}));
+        }
+        // Callbacks may enqueue the next turn. Publish idle to waiters only
+        // after this callback returns, without holding the lock across it.
+        ++completing_turns;
         auto callback = callbacks.on_turn_complete;
         lock.unlock();
-        MetricsRegistry::instance().record_turn_complete(!was_interrupted,
-                                                         was_interrupted);
+        if (!failed) MetricsRegistry::instance().record_turn_complete(!interrupted,
+                                                                      interrupted);
         if (callback) callback(completed_id);
         lock.lock();
+        --completing_turns;
         cv.notify_all();
     }
 
@@ -433,7 +466,7 @@ struct ConversationSession::Impl {
             std::string error;
             const bool ok = text_client.Generate(
                 request, on_delta, cancelled, error);
-            const bool was_cancelled = cancelled();
+            bool was_cancelled = cancelled();
             const double llm_total_ms = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - llm_started).count();
 
@@ -449,10 +482,10 @@ struct ConversationSession::Impl {
                 std::unique_lock<std::mutex> lock(mutex);
                 generation_active = false;
                 generation_done = true;
+                was_cancelled = was_cancelled || cancel_current || stopping;
                 if (ok && !was_cancelled) {
-                    history.push_back(ChatMessage{"user", task.text});
-                    history.push_back(ChatMessage{"assistant", full_reply});
-                    TrimHistory();
+                    pending_user = std::move(task.text);
+                    pending_reply = full_reply;
                 } else if (was_cancelled) {
                     sentence_jobs.clear();
                     tts_done = !tts_active;
@@ -494,6 +527,7 @@ struct ConversationSession::Impl {
                 if (stopping && sentence_jobs.empty()) break;
                 job = std::move(sentence_jobs.front());
                 sentence_jobs.pop_front();
+                tts_active = true;
             }
             LogContext log_context(config.session_id, job.task_id);
 
@@ -512,6 +546,7 @@ struct ConversationSession::Impl {
                 }
                 {
                     std::lock_guard<std::mutex> lock(mutex);
+                    tts_active = false;
                     tts_done = true;
                 }
                 cv.notify_all();
@@ -520,8 +555,12 @@ struct ConversationSession::Impl {
 
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                if (cancel_current || current_task_id != job.task_id) continue;
-                tts_active = true;
+                if (cancel_current || stopping) {
+                    tts_active = false;
+                    tts_done = true;
+                    cv.notify_all();
+                    continue;
+                }
                 // 首个句子开始合成 → 由 GENERATING 进入 SYNTHESIZING。
                 if (state == SessionState::GENERATING) {
                     SetState(SessionState::SYNTHESIZING);
@@ -652,7 +691,8 @@ struct ConversationSession::Impl {
                         || (busy && next_video_pts_ms
                             + config.mel_lookahead_ms
                             <= audio_submitted_until_ms)
-                        || (busy && generation_done && tts_done && audio_done);
+                        || (busy && !failure_callback_pending
+                            && generation_done && tts_done && audio_done);
                 });
                 if (stopping) break;
                 if (next_video_pts_ms + config.mel_lookahead_ms
@@ -666,16 +706,17 @@ struct ConversationSession::Impl {
                 next_video_pts_ms = static_cast<int64_t>(std::llround(
                     static_cast<double>(video_frame_cursor) * 1000.0
                     / config.target_fps));
+                video_active = true;
                 avatar_snapshot = avatar_frame;
             }
 
             std::string error;
             if (!media_sink.PushVideo(avatar_snapshot, pts_ms, error)) {
-                // 视频供料失败：进入失败终态，停止后续供料并取消当前 turn。
                 FailTurn(task_id, error);
             }
             {
                 std::unique_lock<std::mutex> lock(mutex);
+                video_active = false;
                 MaybeCompleteTurn(lock);
             }
             cv.notify_all();
@@ -701,6 +742,10 @@ bool ConversationSession::Start(const ConversationConfig& config,
         || config.audio_channels != 1 || config.target_fps <= 0.0
         || config.mel_lookahead_ms < 0
         || config.reply_tail_silence_ms < config.mel_lookahead_ms
+        || config.max_history_chars < 0 || config.max_history_turns < 0
+        || config.max_history_tokens_estimate < 0
+        || !std::isfinite(config.min_asr_confidence)
+        || config.min_asr_confidence < 0 || config.min_asr_confidence > 1
         || config.max_pending_audio_chunks == 0) {
         return false;
     }
@@ -720,8 +765,15 @@ bool ConversationSession::Start(const ConversationConfig& config,
                            canvas_avatar, canvas_error)) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::unique_lock<std::mutex> lock(impl_->mutex);
     if (impl_->started) return false;
+    impl_->history.clear();
+    impl_->pending_user.clear();
+    impl_->pending_reply.clear();
+    impl_->next_transcript.clear();
+    impl_->last_final = {};
+    impl_->audio_sample_cursor = impl_->audio_submitted_until_ms = 0;
+    impl_->video_frame_cursor = impl_->next_video_pts_ms = 0;
     impl_->config = config;
     impl_->callbacks = std::move(callbacks);
     impl_->avatar_frame = std::move(canvas_avatar);
@@ -769,6 +821,11 @@ bool ConversationSession::Start(const ConversationConfig& config,
         }
         impl_->cv.notify_all();
     });
+    auto* asr = impl_->asr_client;
+    auto* vad = impl_->streaming_vad;
+    lock.unlock();
+    if (vad) SetStreamingVAD(vad);
+    if (asr) SetASRClient(asr);
     MetricsRegistry::instance().record_session_start();
     return true;
 }
@@ -794,41 +851,30 @@ bool ConversationSession::UpdateAvatar(const cv::Mat& avatar_frame) {
 }
 
 uint64_t ConversationSession::SubmitUserText(const std::string& text) {
-    if (text.empty()) return 0;
+    if (text.find_first_not_of(" \t\r\n") == std::string::npos) return 0;
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!impl_->started || impl_->stopping || impl_->busy) return 0;
-    const uint64_t id = impl_->next_task_id++;
-    impl_->current_task_id = id;
-    impl_->busy = true;
-    impl_->cancel_current = false;
-    impl_->turn_failed = false;
-    impl_->failure_callback_pending = false;
-    impl_->generation_done = false;
-    impl_->tts_done = false;
-    impl_->audio_done = false;
-    impl_->turn_audio_start_ms = impl_->audio_submitted_until_ms;
-    impl_->SetState(SessionState::GENERATING);
-    impl_->user_tasks.push_back(Impl::UserTask{id, text});
-    impl_->cv.notify_all();
-    return id;
+    return impl_->BeginTurn(text);
+}
+
+bool ConversationSession::ClearHistory() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->started || impl_->stopping || impl_->busy) return false;
+    impl_->history.clear();
+    MetricsRegistry::instance().record_history_length(0);
+    return true;
 }
 
 void ConversationSession::Interrupt() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (!impl_->busy) return;
-    impl_->cancel_current = true;
-    impl_->sentence_jobs.clear();
-    impl_->audio_chunks.clear();
-    impl_->tts_done = !impl_->tts_active;
-    impl_->audio_done = !impl_->audio_active;
-    impl_->SetState(SessionState::INTERRUPTING);
-    impl_->cv.notify_all();
+    impl_->next_transcript.clear();
+    if (impl_->busy && !impl_->turn_failed) impl_->InterruptLocked();
 }
 
 bool ConversationSession::WaitUntilIdle(std::chrono::milliseconds timeout) {
     std::unique_lock<std::mutex> lock(impl_->mutex);
     return impl_->cv.wait_for(lock, timeout, [&]() {
-        return !impl_->busy || !impl_->started;
+        return (!impl_->busy && impl_->completing_turns == 0) || !impl_->started;
     });
 }
 
@@ -903,6 +949,8 @@ StopResult ConversationSession::Stop(bool drain,
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->started = false;
+        impl_->asr_client = nullptr;
+        impl_->streaming_vad = nullptr;
         impl_->busy = false;
         impl_->stop_deadline = std::chrono::steady_clock::time_point::max();
         impl_->SetState(SessionState::STOPPED);
@@ -931,6 +979,7 @@ void ConversationSession::SetASRClient(IASRClient* client) {
         old = impl_->asr_client;
         old_started = impl_->asr_started;
         impl_->asr_client = client;
+        impl_->last_final = {};
         impl_->asr_started = false;
         should_start = client && impl_->started && !impl_->stopping;
     }
@@ -941,15 +990,8 @@ void ConversationSession::SetASRClient(IASRClient* client) {
         old->Stop(err);
     }
     if (!should_start) return;
-    auto on_transcript = [this](const Transcript& t) {
-        // ASR 最终结果可作为新 turn 的用户输入
-        if (t.is_final && !t.text.empty()) {
-            // 通过 callbacks 通知上层，由上层决定是否 SubmitUserText
-            // 此处不直接调用 SubmitUserText，避免在 ASR 回调线程中重入
-            auto cb = impl_->callbacks.on_text_delta;
-            // ASR 结果暂不自动提交，留给上层处理
-            (void)cb;
-        }
+    auto on_transcript = [this, client](const Transcript& t) {
+        impl_->ReceiveTranscript(client, t);
     };
     auto cancelled = [this]() {
         std::lock_guard<std::mutex> lk(impl_->mutex);
@@ -1030,15 +1072,14 @@ bool ConversationSession::PushUserAudio(const float* samples,
         if (impl_->asr_started) asr = impl_->asr_client;
         if (impl_->vad_started) vad = impl_->streaming_vad;
     }
+    // VoiceStart must precede any synchronous final transcript for this chunk.
+    if (vad) vad->PushAudio(samples, sample_count);
     if (asr) {
         std::string asr_err;
         if (!asr->PushAudio(samples, sample_count, asr_err)) {
-            DH_LOG_WARN("dialog.session")
-                << "ASR PushAudio failed: " << asr_err;
+            error = asr_err;
+            return false;
         }
-    }
-    if (vad) {
-        vad->PushAudio(samples, sample_count);
     }
     return true;
 }

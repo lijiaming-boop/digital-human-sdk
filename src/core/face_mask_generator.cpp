@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <iostream>
 #include <vector>
 #include <cmath>
@@ -59,123 +60,6 @@ cv::Mat generateMouthMask(const cv::Size& image_size,
     return mask_float;
 }
 
-cv::Mat generatePreciseMouthAlphaMask96(const std::vector<cv::Point2f>& landmarks_96)
-{
-    const cv::Size mask_size(96, 96);
-    cv::Mat mask_u8 = cv::Mat::zeros(mask_size, CV_8UC1);
-
-    if (landmarks_96.size() < 68) {
-        DH_LOG_ERROR("face_mask") << "Invalid 96 landmarks count: "
-                  << landmarks_96.size();
-
-        cv::Mat empty_mask;
-        mask_u8.convertTo(empty_mask, CV_32FC1, 1.0 / 255.0);
-        return empty_mask;
-    }
-
-    std::vector<cv::Point> mouth_points;
-    mouth_points.reserve(20);
-
-    // 初始化嘴部坐标范围
-    float mouth_x_min = landmarks_96[48].x;
-    float mouth_x_max = landmarks_96[48].x;
-    float mouth_y_min = landmarks_96[48].y;
-    float mouth_y_max = landmarks_96[48].y;
-
-    // 48~67: 嘴部轮廓关键点
-    for (int i = 48; i <= 67; ++i) {
-        float x = landmarks_96[i].x;
-        float y = landmarks_96[i].y;
-
-        mouth_points.emplace_back(
-            static_cast<int>(std::round(x)),
-            static_cast<int>(std::round(y))
-        );
-
-        mouth_x_min = std::min(mouth_x_min, x);
-        mouth_x_max = std::max(mouth_x_max, x);
-        mouth_y_min = std::min(mouth_y_min, y);
-        mouth_y_max = std::max(mouth_y_max, y);
-    }
-
-    // 生成凸包区域，用于更稳定地填充嘴部
-    std::vector<cv::Point> hull;
-    cv::convexHull(mouth_points, hull);
-
-    if (hull.size() < 3) {
-        cv::Mat empty_mask;
-        mask_u8.convertTo(empty_mask, CV_32FC1, 1.0 / 255.0);
-        return empty_mask;
-    }
-
-    cv::fillConvexPoly(mask_u8, hull, cv::Scalar(255));
-
-    // 适当扩张，确保遮罩能覆盖嘴唇周边区域
-    cv::Mat kernel = cv::getStructuringElement(
-        cv::MORPH_ELLIPSE,
-        cv::Size(5, 5)
-    );
-    cv::dilate(mask_u8, mask_u8, kernel, cv::Point(-1, -1), 1);
-
-    // 计算嘴巴区域的范围
-    const float mouth_w = std::max(1.0f, mouth_x_max - mouth_x_min);
-    const float mouth_h = std::max(1.0f, mouth_y_max - mouth_y_min);
-
-    int x_left   = static_cast<int>(std::floor(mouth_x_min - 0.55f * mouth_w));
-    int x_right  = static_cast<int>(std::ceil (mouth_x_max + 0.55f * mouth_w));
-    int y_top    = static_cast<int>(std::floor(mouth_y_min - 0.90f * mouth_h));
-    int y_bottom  = static_cast<int>(std::ceil (mouth_y_max + 1.00f * mouth_h));
-
-    // 裁剪至 96x96 图像范围内
-    x_left   = std::max(0, x_left);
-    x_right  = std::min(95, x_right);
-    y_top    = std::max(0, y_top);
-    y_bottom = std::min(95, y_bottom);
-
-    // 如果嘴巴区域被完全裁剪掉了（极端退化的关键点），返回空掩码
-    if (x_left >= x_right || y_top >= y_bottom) {
-        cv::Mat empty_mask;
-        mask_u8.convertTo(empty_mask, CV_32FC1, 1.0 / 255.0);
-        return empty_mask;
-    }
-
-    // 清除嘴部 ROI 之外的 mask，并将原 5 次 setTo 合并为 4 个矩形 fill：
-    //   - 左、右、上、下四条外框带，单次扫描即可清零
-    //   - 2 px 边缘清除合并进来：ROI 在向内收缩 border 像素
-    const int border = 2;
-    int bx_left   = std::max(border, x_left);
-    int bx_right  = std::min(96 - 1 - border, x_right);
-    int by_top    = std::max(border, y_top);
-    int by_bottom = std::min(96 - 1 - border, y_bottom);
-
-    if (bx_left >= bx_right || by_top >= by_bottom) {
-        // ROI 退化：返回空白 mask
-        cv::Mat empty_mask;
-        mask_u8.convertTo(empty_mask, CV_32FC1, 1.0 / 255.0);
-        return empty_mask;
-    }
-
-    // ROI 之外区域清零（mask_u8 在 ROI 内已为 255，无需重填）
-    cv::rectangle(mask_u8, cv::Rect(0, 0, bx_left, 96),
-                  cv::Scalar(0), cv::FILLED);
-    cv::rectangle(mask_u8,
-                  cv::Rect(bx_right + 1, 0, 96 - 1 - bx_right, 96),
-                  cv::Scalar(0), cv::FILLED);
-    cv::rectangle(mask_u8, cv::Rect(bx_left, 0, bx_right - bx_left + 1, by_top),
-                  cv::Scalar(0), cv::FILLED);
-    cv::rectangle(mask_u8,
-                  cv::Rect(bx_left, by_bottom + 1,
-                           bx_right - bx_left + 1, 96 - 1 - by_bottom),
-                  cv::Scalar(0), cv::FILLED);
-
-    // 加大 blur 核 (13→21):扩大 96 空间渐变带宽度,
-    // 投影到原图后渐变区从 4-17px 提升到 8-30px,消化边界色差
-    cv::GaussianBlur(mask_u8, mask_u8, cv::Size(21, 21), 0);
-
-    cv::Mat mask_float;
-    mask_u8.convertTo(mask_float, CV_32FC1, 1.0 / 255.0);
-    return mask_float;
-}
 cv::Mat to3ChannelMask(const cv::Mat& alpha_mask) const {
     if (alpha_mask.empty()) {
         return cv::Mat();
@@ -217,7 +101,47 @@ cv::Mat FaceMaskGenerator::generateMouthMask(const cv::Size& image_size,
 cv::Mat FaceMaskGenerator::generatePreciseMouthAlphaMask96(
     const std::vector<cv::Point2f>& landmarks_96
 ) {
-    return impl_->generatePreciseMouthAlphaMask96(landmarks_96);
+    return generateMouthAlpha(landmarks_96, 96);
+}
+
+cv::Mat FaceMaskGenerator::generateMouthAlpha(
+    const std::vector<cv::Point2f>& landmarks, int side) {
+    if (side < 1 || side > 1024) return {};
+    cv::Mat alpha = cv::Mat::zeros(side, side, CV_32F);
+    if (landmarks.size() < 68) return alpha;
+
+    std::vector<cv::Point> mouth;
+    for (int i = 48; i < 68; ++i) {
+        const auto& pt = landmarks[i];
+        if (!std::isfinite(pt.x) || !std::isfinite(pt.y)
+            || std::abs(pt.x) > 2 * side || std::abs(pt.y) > 2 * side)
+            return alpha;
+        mouth.emplace_back(cvRound(pt.x), cvRound(pt.y));
+    }
+    std::vector<cv::Point> hull;
+    cv::convexHull(mouth, hull);
+    if (hull.size() < 3) return alpha;
+
+    // Keep the interior opaque, including space for a closed mouth to open.
+    // Only feather outside the lips. Scale the transition with mouth width.
+    cv::Mat outside(side, side, CV_8U, cv::Scalar(255));
+    cv::fillConvexPoly(outside, hull, cv::Scalar(0));
+    cv::Mat distance;
+    cv::distanceTransform(outside, distance, cv::DIST_L2, 5);
+    const float width = static_cast<float>(cv::boundingRect(hull).width);
+    const float core = std::max(1.f, width * .09f);
+    const float feather = std::max(2.f, width * .18f);
+    for (int y = 0; y < side; ++y) {
+        auto* row = alpha.ptr<float>(y);
+        const auto* dist = distance.ptr<float>(y);
+        for (int x = 0; x < side; ++x) {
+            const float t = std::clamp((dist[x] - core) / feather, 0.f, 1.f);
+            const int edge = std::min({x, y, side - 1 - x, side - 1 - y});
+            row[x] = (1.f - t * t * (3.f - 2.f * t))
+                   * std::min(1.f, edge / (0.5f * feather));
+        }
+    }
+    return alpha;
 }
 
 cv::Mat FaceMaskGenerator::to3ChannelMask(const cv::Mat& alpha_mask) const {

@@ -8,6 +8,9 @@
 #include <cstring>
 
 #include <opencv2/imgproc.hpp>
+#ifdef DH_HAS_SUPERRES
+#include <opencv2/dnn_superres.hpp>
+#endif
 #include <opencv2/imgcodecs.hpp>
 
 namespace digital_human {
@@ -17,9 +20,36 @@ namespace model {
 // Impl 结构体：封装 OutputProcessor 的所有内部实现细节
 // ============================================================================
 struct OutputProcessor::Impl {
-    // ---- 默认参数 ----
-    static constexpr int kDefaultFaceW = 96;   ///< 默认人脸宽度
-    static constexpr int kDefaultFaceH = 96;   ///< 默认人脸高度
+#ifdef DH_HAS_SUPERRES
+    cv::Ptr<cv::dnn_superres::DnnSuperResImpl> superres;
+#endif
+
+    cv::Mat enhance(const cv::Mat& face, cv::Mat& transform) {
+#ifdef DH_HAS_SUPERRES
+        if (superres) {
+            try {
+                cv::Mat hd;
+                superres->upsample(face, hd);
+                if (hd.size() == face.size() * 2 && hd.type() == CV_8UC3) {
+                    // Pixel centres: native = (HD + 0.5) / 2 - 0.5.
+                    // Only the RGB grid changes. The mask stays in native coordinates.
+                    for (int r = 0; r < 2; ++r) {
+                        double* row = transform.ptr<double>(r);
+                        row[2] -= 0.25 * (row[0] + row[1]);
+                        row[0] *= 0.5;
+                        row[1] *= 0.5;
+                    }
+                    return hd;
+                }
+            } catch (const cv::Exception& e) {
+                DH_LOG_WARN("model.output_processor") << e.what();
+            }
+            DH_LOG_WARN("model.output_processor") << "Disabling failed FSRCNN graph";
+            superres.release();
+        }
+#endif
+        return doSharpen(face, 0.45f);
+    }
 
     // blendLinear 只需要一张单通道逆遮罩。缓存该图像可避免每帧分配，
     // 同时不会为早期手动 float 融合路径保留未使用的全尺寸缓冲。
@@ -46,7 +76,8 @@ struct OutputProcessor::Impl {
      * @return cv::Mat CV_8UC3, BGR
      */
     cv::Mat ncnnToCvMat(const ncnn::Mat& src) {
-        if (src.empty() || src.c != 3) {
+        if (src.empty() || src.dims != 3 || src.c != 3
+            || src.elempack != 1 || src.elemsize != sizeof(float)) {
             DH_LOG_ERROR("model.output_processor") << "ncnnToCvMat: 输入无效 (empty="
                       << src.empty() << ", c=" << src.c << ")";
             return cv::Mat();
@@ -173,56 +204,16 @@ struct OutputProcessor::Impl {
         return dst;
     }
 
-    cv::Mat doInverseTransformMask(const cv::Mat& mask, const cv::Mat& M_inv,
-                                   const cv::Size& size) {
-        cv::Mat mask_f = normalizeAlphaMask(mask);
-        if (mask_f.empty() || M_inv.empty()) {
-            return cv::Mat();
-        }
-        if (M_inv.rows != 2 || M_inv.cols != 3) {
-            return cv::Mat();
-        }
-
-        cv::Mat warped(size, CV_32FC1, cv::Scalar(0.0f));
-        cv::warpAffine(mask_f, warped, M_inv, size,
-                       cv::INTER_LINEAR, cv::BORDER_CONSTANT,
-                       cv::Scalar(0.0f));
-        cv::threshold(warped, warped, 1.0, 1.0, cv::THRESH_TRUNC);
-        cv::threshold(warped, warped, 0.0, 0.0, cv::THRESH_TOZERO);
-
-        // 在原图空间追加一次高斯模糊:弥补 warpAffine INTER_LINEAR 对 96 空间
-        // 渐变的收窄 (实测 4-17px),直接控制原图空间渐变宽度到 ~30px,
-        // 让边界色差 (~24) 在足够宽度内自然衰减,消除嘴部边缘割裂
-        cv::GaussianBlur(warped, warped, cv::Size(21, 21), 0);
-        // blur 可能引入微小越界,二次裁剪保证 [0,1]
-        cv::threshold(warped, warped, 1.0, 1.0, cv::THRESH_TRUNC);
-        cv::threshold(warped, warped, 0.0, 0.0, cv::THRESH_TOZERO);
-        return warped;
-    }
-
-    cv::Mat prepareFusionMask(const cv::Mat& mask, const cv::Size& aligned_size,
-                              const cv::Size& original_size,
-                              const cv::Mat& M_inv) {
-        if (mask.empty()) {
-            return cv::Mat();
-        }
-        if (mask.size() == original_size) {
-            // 原图空间 mask: 归一化后追加一次 blur,确保渐变带足够宽
-            // (generateMouthMask 默认 blur_sigma=35 已较大,但各调用路径
-            //  可能传不同值,这里统一兜底,消除嘴部边缘割裂)
-            cv::Mat m = normalizeAlphaMask(mask);
-            cv::GaussianBlur(m, m, cv::Size(21, 21), 0);
-            cv::threshold(m, m, 1.0, 1.0, cv::THRESH_TRUNC);
-            cv::threshold(m, m, 0.0, 0.0, cv::THRESH_TOZERO);
-            return m;
-        }
-        if (mask.size() == aligned_size) {
-            return doInverseTransformMask(mask, M_inv, original_size);
-        }
-
-        cv::Mat resized;
-        cv::resize(mask, resized, original_size, 0, 0, cv::INTER_LINEAR);
-        return normalizeAlphaMask(resized);
+    // Correct a bounded colour offset sampled only from the feathered skin.
+    // Never blend the original teeth or lip contours back into an opaque core.
+    void matchBoundary(cv::Mat& generated, const cv::Mat& original,
+                       const cv::Mat& alpha) {
+        cv::Mat ring;
+        cv::inRange(alpha, 0.1, 0.45, ring);
+        if (cv::countNonZero(ring) < 16) return;
+        cv::Scalar delta = cv::mean(original, ring) - cv::mean(generated, ring);
+        for (int c = 0; c < 3; ++c) delta[c] = std::clamp(delta[c], -12., 12.);
+        cv::add(generated, delta, generated);
     }
 
     // ========================================================================
@@ -359,6 +350,33 @@ OutputProcessor::OutputProcessor(OutputProcessor&&) noexcept = default;
 
 OutputProcessor& OutputProcessor::operator=(OutputProcessor&&) noexcept = default;
 
+bool OutputProcessor::ConfigureSuperResolution(const std::string& path, int face_size) {
+#ifdef DH_HAS_SUPERRES
+    if (path.empty()) {
+        impl_->superres.release();
+        return true;
+    }
+    if (face_size < 32 || face_size > 1024) return false;
+    try {
+        auto net = cv::dnn_superres::DnnSuperResImpl::create();
+        net->readModel(path);
+        net->setModel("fsrcnn", 2);
+        cv::Mat probe(face_size, face_size, CV_8UC3, cv::Scalar::all(128)), hd;
+        net->upsample(probe, hd);
+        if (hd.size() != probe.size() * 2 || hd.type() != probe.type()) return false;
+        impl_->superres = net;
+        return true;
+    } catch (const cv::Exception& e) {
+        DH_LOG_ERROR("model.output_processor") << "FSRCNN warmup failed: " << e.what();
+        return false;
+    }
+#else
+    if (path.empty()) return true;
+    DH_LOG_ERROR("model.output_processor") << "OpenCV dnn_superres is unavailable";
+    return false;
+#endif
+}
+
 // ==================== 格式转换 ====================
 
 cv::Mat OutputProcessor::OutputToMat(const ncnn::Mat& model_output,
@@ -474,41 +492,8 @@ cv::Mat OutputProcessor::Process(const ncnn::Mat& model_output,
                                   const cv::Mat& original_face,
                                   const cv::Mat& face_mask,
                                   const cv::Mat& M_inv) {
-    // 1. 格式转换 + 提取人脸
-    cv::Mat face = OutputToMat(model_output, Impl::kDefaultFaceW, Impl::kDefaultFaceH);
-    if (face.empty()) {
-        DH_LOG_ERROR("model.output_processor") << "Process: 格式转换失败";
-        return cv::Mat();
-    }
-
-    // 2. 锐化（在对齐空间执行：无黑底污染，blur 核不会跨越 mask 边界）
-    cv::Mat face_sharpened = impl_->doSharpen(face, 1.0f);
-
-    // 3. 逆变换
-    cv::Mat warped = InverseTransform(face_sharpened, M_inv, original_face.size());
-    if (warped.empty()) {
-        DH_LOG_ERROR("model.output_processor") << "Process: 逆变换失败";
-        return cv::Mat();
-    }
-
-    // 4. 人脸融合
-    cv::Mat fusion_mask = impl_->prepareFusionMask(
-        face_mask, face.size(), original_face.size(), M_inv);
-    if (fusion_mask.empty()) {
-        DH_LOG_ERROR("model.output_processor") << "Process: mask prepare failed";
-        return cv::Mat();
-    }
-
-    cv::Mat fused = FaceFusion(original_face, warped, fusion_mask);
-    if (fused.empty()) {
-        DH_LOG_ERROR("model.output_processor") << "Process: 融合失败";
-        return cv::Mat();
-    }
-
-    // 5. 色彩混合（在 fused 上执行；mask 外 fused==orig，
-    //    0.7*orig+0.3*orig==orig，不会产生边界跳变）
-    cv::Mat result = impl_->doColorBlend(fused, original_face, 0.7f);
-    return result;
+    return ProcessROI(model_output, original_face, face_mask, M_inv,
+                      cv::Rect({}, original_face.size()), 0.f);
 }
 
 // ==================== 全流程管道（ROI 加速版） ====================
@@ -519,21 +504,16 @@ cv::Mat OutputProcessor::ProcessROI(const ncnn::Mat& model_output,
                                      const cv::Mat& M_inv,
                                      const cv::Rect& face_rect,
                                      float margin_ratio) {
-    if (original_face.empty() || M_inv.empty()) {
-        DH_LOG_ERROR("model.output_processor") << "ProcessROI: 输入为空";
-        return cv::Mat();
-    }
+    if (original_face.empty() || original_face.type() != CV_8UC3
+        || face_mask.empty() || M_inv.rows != 2 || M_inv.cols != 3
+        || M_inv.channels() != 1 || !cv::checkRange(M_inv)
+        || !std::isfinite(margin_ratio) || margin_ratio < 0.f
+        || model_output.empty() || model_output.w < model_output.h) return {};
 
-    // 1. 格式转换 + 提取人脸
-    cv::Mat face = OutputToMat(model_output,
-                               Impl::kDefaultFaceW, Impl::kDefaultFaceH);
-    if (face.empty()) {
-        DH_LOG_ERROR("model.output_processor") << "ProcessROI: 格式转换失败";
-        return cv::Mat();
-    }
-
-    // 1.5 锐化（在对齐空间执行：无黑底污染，blur 核不会跨越 mask 边界）
-    cv::Mat face_sharpened = impl_->doSharpen(face, 1.0f);
+    // A wide legacy tensor is centre cropped. A square HD output stays intact.
+    const int side = model_output.h;
+    cv::Mat face = OutputToMat(model_output, side, side);
+    if (face.empty()) return {};
 
     // 2. 由 M_inv 投影对齐人脸四角 → 原图包围盒（+margin，与 face_rect 求并集）
     cv::Mat M64;
@@ -565,56 +545,42 @@ cv::Mat OutputProcessor::ProcessROI(const ncnn::Mat& model_output,
         roi |= face_rect;
     }
     roi &= cv::Rect(0, 0, original_face.cols, original_face.rows);
-    if (roi.empty() || roi.size() == original_face.size()) {
-        // ROI 无效或等同全图 → 回退全图处理
-        return Process(model_output, original_face, face_mask, M_inv);
-    }
+    if (roi.empty()) return original_face.clone();
 
     // 3. 调整 M_inv → M_roi（平移分量减去 ROI 原点）
     cv::Mat M_roi = M64.clone();
     M_roi.at<double>(0, 2) -= roi.x;
     M_roi.at<double>(1, 2) -= roi.y;
 
-    // 4. 逆变换到 ROI 画布（用锐化后的 face）
-    cv::Mat warped = impl_->doInverseTransform(face_sharpened, M_roi, roi.size());
-    if (warped.empty()) {
-        DH_LOG_ERROR("model.output_processor") << "ProcessROI: 逆变换失败";
-        return cv::Mat();
-    }
+    cv::Mat rgb_transform = M_roi.clone();
+    cv::Mat enhanced = impl_->enhance(face, rgb_transform);
+    cv::Mat warped;
+    cv::warpAffine(enhanced, warped, rgb_transform, roi.size(),
+                   cv::INTER_CUBIC, cv::BORDER_REPLICATE);
 
-    // 5. 遮罩 → ROI 空间（全图遮罩先裁剪，96×96 对齐遮罩用 M_roi 逆变换）
-    cv::Mat fusion_mask;
-    if (face_mask.size() == original_face.size()) {
-        cv::Mat cropped(face_mask, roi);
-        fusion_mask = impl_->prepareFusionMask(
-            cropped, face.size(), roi.size(), M_roi);
+    cv::Mat alpha;
+    if (face_mask.size() == face.size()) {
+        cv::warpAffine(impl_->normalizeAlphaMask(face_mask), alpha, M_roi,
+                       roi.size(), cv::INTER_LINEAR, cv::BORDER_CONSTANT);
+    } else if (face_mask.size() == original_face.size()) {
+        alpha = impl_->normalizeAlphaMask(face_mask(roi));
+        // Never extend replicated pixels beyond the projected face.
+        cv::Mat valid;
+        cv::warpAffine(cv::Mat::ones(face.size(), CV_32F), valid, M_roi,
+                       roi.size(), cv::INTER_LINEAR, cv::BORDER_CONSTANT);
+        cv::threshold(valid, valid, 0.999, 1., cv::THRESH_BINARY);
+        cv::multiply(alpha, valid, alpha);
     } else {
-        fusion_mask = impl_->prepareFusionMask(
-            face_mask, face.size(), roi.size(), M_roi);
-    }
-    if (fusion_mask.empty()) {
-        DH_LOG_ERROR("model.output_processor") << "ProcessROI: mask prepare failed";
-        return cv::Mat();
+        DH_LOG_ERROR("model.output_processor") << "Mask must match aligned or original image";
+        return {};
     }
 
-    // 6. ROI 内融合
-    cv::Mat orig_roi = original_face(roi);
-    cv::Mat fused = FaceFusion(orig_roi, warped, fusion_mask);
-    if (fused.empty()) {
-        DH_LOG_ERROR("model.output_processor") << "ProcessROI: 融合失败";
-        return cv::Mat();
-    }
-
-    // 7. 色彩混合（在 fused 上执行；mask 外 fused==orig_roi，
-    //    0.7*orig+0.3*orig==orig，贴回后与 ROI 外像素一致，无矩形 seam）
-    cv::Mat blended = impl_->doColorBlend(fused, orig_roi, 0.7f);
-    if (blended.empty()) {
-        return cv::Mat();
-    }
-
-    // 8. 贴回原图
+    const cv::Mat original_roi = original_face(roi);
+    impl_->matchBoundary(warped, original_roi, alpha);
+    cv::Mat fused = FaceFusion(original_roi, warped, alpha);
+    if (fused.empty() || roi.size() == original_face.size()) return fused;
     cv::Mat result = original_face.clone();
-    blended.copyTo(result(roi));
+    fused.copyTo(result(roi));
     return result;
 }
 

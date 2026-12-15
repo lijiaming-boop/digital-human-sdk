@@ -45,13 +45,11 @@ struct VideoProcessor::Impl {
     std::atomic<bool> input_eos_{false};
 
     // ---- 静态人脸缓存（拟合图片/视频用例：同一张人脸重复使用） ----
-    // 命中条件：图像尺寸一致 + 像素指纹一致（首末行采样）
+    // 命中条件：完整像素一致，局部嘴部变化也必须重新检测
     // 命中后跳过人脸检测/对齐/mask 生成，复用上次的
     // aligned_face / M_inv / face_mask / face_rect / landmarks_96
     struct FaceCache {
-        cv::Size                  frame_size{0, 0};
-        // 像素指纹：首行 + 末行 + 中间一行（每行抽样若干像素）
-        std::vector<uchar>        signature;
+        cv::Mat                   source;
         cv::Mat                   aligned_face;
         cv::Mat                   M_inv;
         cv::Mat                   face_mask;
@@ -65,37 +63,17 @@ struct VideoProcessor::Impl {
     int64_t cache_misses_ = 0;
 
     // ========================================================================
-    // 像素指纹：对帧的若干采样行求和，用于快速判定图像是否变化
-    // 仅做轻量哈希，不做密码学强度判等
-    // ========================================================================
-    std::vector<uchar> ComputeSignature(const cv::Mat& frame) {
-        if (frame.empty()) return {};
-        const int rows = frame.rows;
-        const int cols = frame.cols;
-        const int channels = frame.channels();
-        // 采样：首行、中间行、末行各取 16 个等距像素
-        std::vector<uchar> sig;
-        sig.reserve(16 * 3 * channels);
-        auto sample_row = [&](int y) {
-            const uchar* row = frame.ptr<uchar>(y);
-            for (int i = 0; i < 16; ++i) {
-                int x = (i * cols) / 16;
-                const uchar* p = row + x * channels;
-                for (int c = 0; c < channels; ++c) {
-                    sig.push_back(p[c]);
-                }
-            }
-        };
-        sample_row(0);
-        sample_row(rows / 2);
-        sample_row(rows - 1);
-        return sig;
-    }
-
-    bool SignatureEqual(const std::vector<uchar>& a,
-                        const std::vector<uchar>& b) {
-        if (a.size() != b.size()) return false;
-        return std::memcmp(a.data(), b.data(), a.size()) == 0;
+    // PushVideo owns a clone of the input. Retain that immutable frame to
+    // distinguish mouth-only edits that a few sampled scan lines would miss.
+    bool SameFrame(const cv::Mat& frame) const {
+        const cv::Mat& source = face_cache_.source;
+        if (source.empty() || source.size() != frame.size()
+            || source.type() != frame.type()) return false;
+        const size_t bytes = frame.cols * frame.elemSize();
+        for (int y = 0; y < frame.rows; ++y) {
+            if (std::memcmp(source.ptr(y), frame.ptr(y), bytes) != 0) return false;
+        }
+        return true;
     }
 
     // ========================================================================
@@ -110,12 +88,7 @@ struct VideoProcessor::Impl {
         try {
             const cv::Mat& frame = pkt.payload;
 
-            // 1. 查缓存：若指纹一致，跳过完整人脸流水线
-            //    (拟合图片场景：同一张脸 ×N 帧音频 → 100% 命中)
-            auto sig = ComputeSignature(frame);
-            if (face_cache_.valid &&
-                face_cache_.frame_size == frame.size() &&
-                SignatureEqual(face_cache_.signature, sig)) {
+            if (face_cache_.valid && SameFrame(frame)) {
                 // 复用对齐/mask 结果，仅刷新 original_face 指向当前帧
                 result.payload.aligned_face  = face_cache_.aligned_face;
                 result.payload.M_inv         = face_cache_.M_inv;
@@ -167,16 +140,15 @@ struct VideoProcessor::Impl {
                 return result;
             }
 
-            // 5. 96x96 空间的精细遮罩（优先）
-            //    若成功，无需再生成全图 mouth_mask（避免一次全图 fillPoly）
-            auto precise_mask = face_mask_gen.generatePreciseMouthAlphaMask96(
-                align_result.landmarks);
+            // Landmarks and the inverse transform use the model's native grid.
+            auto precise_mask = face_mask_gen.generateMouthAlpha(
+                align_result.landmarks, config.face_size);
 
             cv::Mat final_mask;
-            if (!precise_mask.empty()) {
+            if (!precise_mask.empty() && cv::countNonZero(precise_mask) > 0) {
                 final_mask = std::move(precise_mask);
             } else {
-                // 退化路径：96×96 失败才回退到全图 mask
+                // 退化路径：对齐遮罩失败才回退到全图 mask
                 final_mask = face_mask_gen.generateMouthMask(
                     frame.size(), landmarks);
             }
@@ -191,8 +163,7 @@ struct VideoProcessor::Impl {
             result.header.status         = StatusCode::OK;
 
             // 6. 写入缓存
-            face_cache_.frame_size    = frame.size();
-            face_cache_.signature     = std::move(sig);
+            face_cache_.source        = frame;
             face_cache_.aligned_face  = result.payload.aligned_face;
             face_cache_.M_inv         = result.payload.M_inv;
             face_cache_.face_mask     = result.payload.face_mask;

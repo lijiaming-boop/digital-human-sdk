@@ -60,6 +60,7 @@ std::string BuildRequestBody(const LlamaCppTextGenerationConfig& config,
     body += ",\"temperature\":" + Number(config.temperature);
     body += ",\"top_p\":" + Number(config.top_p);
     body += ",\"max_tokens\":" + std::to_string(config.max_tokens);
+    if (!config.send_llama_options) return body + "}";
     body += ",\"cache_prompt\":";
     body += config.cache_prompt ? "true" : "false";
     body += ",\"chat_template_kwargs\":{\"enable_thinking\":";

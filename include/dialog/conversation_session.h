@@ -8,6 +8,7 @@
 
 #include <opencv2/core.hpp>
 
+#include "dialog/asr_client.h"
 #include "dialog/text_generation_client.h"
 #include "tts/tts_client.h"
 
@@ -83,6 +84,10 @@ struct ConversationConfig {
     bool enable_barge_in = false;          ///< 是否启用音频打断
     int  barge_in_min_voice_ms = 90;       ///< 最短语音持续时间触发打断
     int  barge_in_cleanup_timeout_ms = 500;///< 清理超时
+
+    /// Opt in to routing final ASR results into the same queue as typed input.
+    bool auto_submit_asr = false;
+    double min_asr_confidence = 0.6;
 };
 
 struct ConversationCallbacks {
@@ -94,6 +99,8 @@ struct ConversationCallbacks {
     /// 之后触发）。依赖它串联下一轮的编排器不会因某轮失败而停摆。
     std::function<void(uint64_t)> on_turn_complete;
     std::function<void(uint64_t, const std::string&)> on_error;
+    /// Partial and final results, invoked on the ASR thread, outside the session lock.
+    std::function<void(const Transcript&)> on_transcript;
 };
 
 /// 显式会话状态机（P0 错误/取消/停止语义）：
@@ -143,6 +150,8 @@ public:
 
     /// Returns 0 if the session is stopped, busy, or the text is empty.
     uint64_t SubmitUserText(const std::string& text);
+    /// Forget completed turns. Refuses to clear while a reply is active.
+    bool ClearHistory();
     void Interrupt();
     bool WaitUntilIdle(std::chrono::milliseconds timeout);
 

@@ -20,6 +20,8 @@
 
 ## 快速开始
 
+[口型清晰度与实时对话指南](docs/guides/lip_quality_and_dialog.md) 包含原生分辨率回贴、可选 FSRCNN x2 超分、模型切换、语音打断和验收步骤。仓库不附带口型与人脸权重。
+
 ```bash
 # 1. 克隆仓库
 git clone https://github.com/lijiaming-boop/digital-human-sdk.git
@@ -29,7 +31,7 @@ cd digital-human-sdk
 sudo apt install -y build-essential cmake pkg-config \
     libopencv-dev libavformat-dev libavcodec-dev \
     libavutil-dev libswresample-dev libswscale-dev \
-    libportaudio-dev libcurl4-openssl-dev
+    portaudio19-dev libcurl4-openssl-dev
 
 # 3. 安装 ncnn（手动）
 git clone https://github.com/Tencent/ncnn.git
@@ -39,7 +41,7 @@ cd ../..
 
 # 4. 构建
 mkdir build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
+cmake .. -DCMAKE_BUILD_TYPE=Release -DDIGITAL_HUMAN_REQUIRE_NCNN_VULKAN=OFF
 make -j$(nproc)
 
 # 5. 运行测试
@@ -105,7 +107,7 @@ cd ../..
 
 ```bash
 mkdir build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
+cmake .. -DCMAKE_BUILD_TYPE=Release -DDIGITAL_HUMAN_REQUIRE_NCNN_VULKAN=OFF
 make -j$(nproc)
 ```
 
@@ -176,8 +178,8 @@ build/
 
 推理: Mel + AlignedFace → ModelInferencer(Wav2Lip) → ncnn::Mat
 
-渲染: ncnn::Mat → OutputToMat → InverseTransform
-      → FaceFusion → Sharpen → ColorBlend → cv::Mat
+渲染: ncnn::Mat → OutputToMat → FSRCNN x2 或轻度锐化
+      → 逆仿射变换 → 边缘校色 → 口唇遮罩融合 → cv::Mat
 ```
 
 ### 线程模型

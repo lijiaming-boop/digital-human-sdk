@@ -115,12 +115,12 @@ struct Packet {
 // ============================================================================
 
 struct ProcessedFaceData {
-    cv::Mat                    aligned_face;    ///< 96×96 对齐人脸 (BGR uint8)
+    cv::Mat                    aligned_face;    ///< 模型原生尺寸对齐人脸 (BGR uint8)
     cv::Mat                    M_inv;            ///< 逆仿射变换矩阵 2×3
     cv::Mat                    face_mask;        ///< 口唇遮罩 (CV_32FC1)
     cv::Mat                    original_face;    ///< 原始人脸裁剪 (BGR uint8)
     cv::Rect                   face_rect;        ///< 人脸在原图中的矩形
-    std::vector<cv::Point2f>   landmarks_96;     ///< 96x96 空间的关键点
+    std::vector<cv::Point2f>   landmarks_96;     ///< 模型对齐空间的关键点（保留原字段名）
 
     bool IsValid() const {
         return !aligned_face.empty() && !M_inv.empty();
@@ -156,7 +156,7 @@ using InferenceOutputPacket = Packet<InferenceOutputData>;       ///< 模型推�
 
 /// @brief 渲染任务数据，包含融合所需的所有图像数据
 struct RenderTaskData {
-    ncnn::Mat          model_output;      ///< 模型输出 448×96 RGB float
+    ncnn::Mat          model_output;      ///< 模型输出 RGB float，宽图时取中心方形区域
     cv::Mat            original_face;     ///< 原始人脸 (BGR uint8)
     cv::Mat            M_inv;             ///< 逆仿射变换矩阵 2×3
     cv::Mat            face_mask;         ///< 口唇遮罩 (CV_32FC1)

@@ -65,6 +65,7 @@ int main(int argc, char** argv) {
     dialog::LlamaCppTextGenerationConfig config;
     if (argc > 1) config.endpoint = argv[1];
     if (argc > 2) config.model = argv[2];
+    if (argc > 3 && std::string(argv[3]) == "standard") config.send_llama_options = false;
     config.temperature = 0.0F;
     config.max_tokens = 32;
     config.stream = true;

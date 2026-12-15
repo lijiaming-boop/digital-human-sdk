@@ -86,13 +86,16 @@ public:
     /// @brief 检查推理器是否已成功初始化
     bool IsInitialized() const;
 
+    /// Configure the square RGB input side before Init. Use matching weights.
+    bool SetFaceSize(int side);
+
     // ==================== 推理 ====================
 
     /**
      * @brief 运行单帧推理
      *
-     * @param audio_feat 预处理后的音频梅尔特征，ncnn::Mat 形状 (w=mel_bins, h=frames, c=1)
-     * @param face_input 预处理后的人脸图像，ncnn::Mat 形状 (w=96, h=96, c=6)
+     * @param audio_feat 预处理后的音频梅尔特征，ncnn::Mat 形状 (w=frames, h=mel_bins, c=1)
+     * @param face_input 预处理后的人脸图像，ncnn::Mat 形状 (w=side, h=side, c=6)
      * @return ncnn::Mat 输出口型同步人脸图像（3通道），空 Mat 表示推理失败
      */
     ncnn::Mat Infer(const ncnn::Mat& audio_feat, const ncnn::Mat& face_input);

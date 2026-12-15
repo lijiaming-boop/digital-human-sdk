@@ -12,6 +12,8 @@ function(dh_add_coverage_test target_name source_file labels)
         TIMEOUT 30)
 endfunction()
 
+dh_add_coverage_test(conversation_turn_test conversation_turn_test.cpp "dialog")
+dh_add_coverage_test(lip_quality_test lip_quality_test.cpp "model;quality")
 dh_add_coverage_test(core_infrastructure_coverage_test
     core_infrastructure_coverage_test.cpp "core;observability")
 dh_add_coverage_test(streaming_vad_coverage_test
@@ -22,6 +24,8 @@ dh_add_coverage_test(module_contract_coverage_test
     module_contract_coverage_test.cpp "avatar;dialog;model")
 
 set(DH_COVERAGE_TEST_TARGETS
+    conversation_turn_test
+    lip_quality_test
     core_infrastructure_coverage_test
     streaming_vad_coverage_test
     public_api_coverage_test

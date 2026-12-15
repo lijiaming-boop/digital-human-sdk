@@ -1,4 +1,8 @@
+#include <algorithm>
 #include <atomic>
+#include <charconv>
+#include <cstdlib>
+#include <cstring>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
@@ -98,6 +102,17 @@ int main(int argc, char** argv) {
     SDKConfig sdk_config;
     sdk_config.lipsync_model_dir = (project / "models").string();
     sdk_config.face_model_dir = face_model_dir.string();
+    if (const char* dir = std::getenv("DH_LIPSYNC_DIR")) sdk_config.lipsync_model_dir = dir;
+    if (const char* path = std::getenv("DH_LIP_SR_MODEL")) sdk_config.lip_super_resolution_model = path;
+    if (const char* side = std::getenv("DH_FACE_SIZE")) {
+        const auto end = side + std::strlen(side);
+        auto parsed = std::from_chars(side, end, sdk_config.face_size);
+        if (parsed.ec != std::errc{} || parsed.ptr != end
+            || sdk_config.face_size < 32 || sdk_config.face_size > 1024) {
+            std::cerr << "Invalid DH_FACE_SIZE, expected 32..1024\n";
+            return 2;
+        }
+    }
     sdk_config.enable_frame_pacing = false;
     sdk_config.output_queue_size = 30;
     DigitalHumanSDK sdk;
@@ -114,7 +129,9 @@ int main(int argc, char** argv) {
     publisher_config.height = avatar_frame.rows;
     publisher_config.fps = 25.0;
     publisher_config.video_encoder = "libx264";
-    publisher_config.video_bitrate = 800'000;
+    // Avoid starving large avatars of detail at a fixed 800 kbit/s.
+    publisher_config.video_bitrate = static_cast<int>(std::clamp<int64_t>(
+        static_cast<int64_t>(avatar_frame.total()) * 3, 800'000, 8'000'000));
     publisher_config.max_video_queue = 30;
     media::StreamPublisher publisher;
     if (!publisher.Open(publisher_config, error)) {
@@ -134,8 +151,12 @@ int main(int argc, char** argv) {
     dialog::LlamaCppTextGenerationConfig llama_config;
     llama_config.endpoint = argv[1];
     if (argc >= 6) llama_config.model = argv[5];
-    llama_config.temperature = 0.2F;
-    llama_config.max_tokens = 96;
+    if (const char* key = std::getenv("DH_CHAT_API_KEY")) llama_config.api_key = key;
+    if (const char* mode = std::getenv("DH_CHAT_PROTOCOL")) {
+        llama_config.send_llama_options = std::string(mode) != "standard";
+    }
+    llama_config.temperature = 0.4F;
+    llama_config.max_tokens = 384;
     llama_config.stream = true;
     llama_config.enable_thinking = false;
     dialog::LlamaCppTextGenerationClient text_client(llama_config);
@@ -168,7 +189,14 @@ int main(int argc, char** argv) {
     dialog::ConversationConfig conversation_config;
     conversation_config.session_id = "realtime-avatar-conversation";
     conversation_config.system_prompt =
-        u8"\u4f60\u662f\u5b9e\u65f6\u6570\u5b57\u4eba\u52a9\u624b\uff0c\u8bf7\u7528\u7b80\u6d01\u81ea\u7136\u7684\u4e2d\u6587\u56de\u7b54\u3002";
+        u8"你是实时数字人助手。用用户的语言自然交谈，默认说中文。"
+        u8"结合最近的对话理解追问和代词，先直接回答，再补充必要细节。"
+        u8"缺少关键信息时只追问一个问题。不确定时明确说明，不虚构经历或执行结果。"
+        u8"除非用户要求展开，每次说一到三句适合朗读的短句，不使用表格或 Markdown。";
+    if (const char* prompt = std::getenv("DH_SYSTEM_PROMPT")) {
+        conversation_config.system_prompt = prompt;
+    }
+    conversation_config.max_history_tokens_estimate = 2400;
     conversation_config.min_tts_clause_chars = 4;
     dialog::ConversationSession session(text_client, tts_client, bridge);
     if (!session.Start(conversation_config, avatar_frame,
@@ -179,8 +207,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // Keep scripted stdin sequential. In live mode a new line can cut in.
+    const char* live = std::getenv("DH_LIVE_INPUT");
+    const bool interactive = live && std::string(live) == "1";
     std::cout << "Realtime avatar conversation started.\n"
-                 "Enter text, /avatar <jpeg-or-png-path>, or /quit.\n";
+                 "Enter text, /avatar <path>, /stop, /reset or /quit.\n";
     std::string line;
     while (std::getline(std::cin, line)) {
         if (line == "/quit") break;
@@ -197,7 +228,20 @@ int main(int argc, char** argv) {
             }
             continue;
         }
-        if (line.empty()) continue;
+        if (line.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+        if (session.IsBusy()) {
+            session.Interrupt();
+            if (!session.WaitUntilIdle(std::chrono::seconds(5))) {
+                std::cerr << "[FAIL] previous turn is still stopping\n";
+                continue;
+            }
+        }
+        if (line == "/stop") continue;
+        if (line == "/reset") {
+            std::cout << (session.ClearHistory() ? "[OK] history cleared\n"
+                                                 : "[FAIL] cannot clear history\n");
+            continue;
+        }
 
         callback_failed.store(false);
         const uint64_t turn_id = session.SubmitUserText(line);
@@ -205,6 +249,7 @@ int main(int argc, char** argv) {
             std::cerr << "[FAIL] session is busy or stopped\n";
             continue;
         }
+        if (interactive) continue;
         if (!session.WaitUntilIdle(std::chrono::seconds(120))) {
             std::cerr << "[FAIL] conversation turn timed out\n";
             session.Interrupt();

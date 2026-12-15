@@ -26,6 +26,8 @@ struct LlamaCppTextGenerationConfig {
 
     int connect_timeout_ms = 2000;
     int request_timeout_ms = 120000;
+    /// Disable when using a Chat Completions server that rejects llama.cpp fields.
+    bool send_llama_options = true;
 };
 
 /// Adapts llama.cpp server's /v1/chat/completions API to the model-independent
