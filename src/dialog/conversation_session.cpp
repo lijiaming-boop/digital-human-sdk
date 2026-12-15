@@ -361,6 +361,22 @@ struct ConversationSession::Impl {
     }
 
     bool EnqueueAudio(uint64_t task_id, tts::PCMChunk chunk) {
+        // Some local engines return an entire sentence in one callback. Limit
+        // irrevocable media submissions even when the synthesizer is very fast.
+        const size_t slice = std::max(1, config.audio_sample_rate / 50);
+        if (!config.pace_audio || chunk.channels != 1 || chunk.samples.size() <= slice)
+            return QueueBlock(task_id, std::move(chunk));
+        for (size_t i = 0; i < chunk.samples.size(); i += slice) {
+            tts::PCMChunk block;
+            block.sample_rate = chunk.sample_rate;
+            const auto n = std::min(slice, chunk.samples.size() - i);
+            block.samples.assign(chunk.samples.begin() + i, chunk.samples.begin() + i + n);
+            if (!QueueBlock(task_id, std::move(block))) return false;
+        }
+        return true;
+    }
+
+    bool QueueBlock(uint64_t task_id, tts::PCMChunk chunk) {
         std::unique_lock<std::mutex> lock(mutex);
         cv.wait(lock, [&]() {
             return stopping || cancel_current || current_task_id != task_id
@@ -614,6 +630,8 @@ struct ConversationSession::Impl {
     }
 
     void AudioLoop() {
+        using Clock = std::chrono::steady_clock;
+        auto due = Clock::now();
         while (true) {
             tts::PCMChunk chunk;
             uint64_t task_id = 0;
@@ -624,7 +642,20 @@ struct ConversationSession::Impl {
                     return stopping || !audio_chunks.empty()
                         || (busy && !audio_done && tts_done && !tts_active);
                 });
-                if (stopping && audio_chunks.empty()) break;
+                if (stopping) break;
+                if (config.pace_audio && !audio_chunks.empty()) {
+                    const auto turn = current_task_id;
+                    auto interrupted = [&] {
+                        return stopping || audio_chunks.empty() || current_task_id != turn;
+                    };
+                    // Allow the matcher its lookahead but do not let a stalled
+                    // video producer accumulate seconds of uninterruptible PCM.
+                    cv.wait(lock, [&] {
+                        return interrupted() || audio_submitted_until_ms <=
+                            next_video_pts_ms + config.mel_lookahead_ms + 40;
+                    });
+                    if (interrupted() || cv.wait_until(lock, due, interrupted)) continue;
+                }
                 if (audio_chunks.empty()) {
                     audio_done = true;
                     MaybeCompleteTurn(lock);
@@ -649,6 +680,12 @@ struct ConversationSession::Impl {
                 error = "TTS returned an empty or unaligned PCM chunk";
                 ok = false;
             } else {
+                if (config.pace_audio) {
+                    const auto duration = std::chrono::microseconds(
+                        static_cast<int64_t>(chunk.samples.size()) * 1000000 /
+                        config.audio_sample_rate);
+                    due = std::max(Clock::now() - std::chrono::milliseconds(2), due) + duration;
+                }
                 ok = media_sink.PushAudio(chunk.samples, pts_ms, error);
             }
 
@@ -866,9 +903,12 @@ bool ConversationSession::ClearHistory() {
 }
 
 void ConversationSession::Interrupt() {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::unique_lock<std::mutex> lock(impl_->mutex);
     impl_->next_transcript.clear();
-    if (impl_->busy && !impl_->turn_failed) impl_->InterruptLocked();
+    if (impl_->busy && !impl_->turn_failed) {
+        impl_->InterruptLocked();
+        impl_->MaybeCompleteTurn(lock);
+    }
 }
 
 bool ConversationSession::WaitUntilIdle(std::chrono::milliseconds timeout) {
@@ -1055,6 +1095,11 @@ void ConversationSession::SetStreamingVAD(audio::IStreamingVAD* vad) {
     }
 }
 
+bool ConversationSession::VoiceInputReady() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->started && !impl_->stopping && impl_->vad_started && impl_->asr_started;
+}
+
 bool ConversationSession::PushUserAudio(const float* samples,
                                         size_t sample_count,
                                         std::string& error) {
@@ -1073,7 +1118,10 @@ bool ConversationSession::PushUserAudio(const float* samples,
         if (impl_->vad_started) vad = impl_->streaming_vad;
     }
     // VoiceStart must precede any synchronous final transcript for this chunk.
-    if (vad) vad->PushAudio(samples, sample_count);
+    if (vad && !vad->PushAudio(samples, sample_count)) {
+        error = "VAD rejected input samples";
+        return false;
+    }
     if (asr) {
         std::string asr_err;
         if (!asr->PushAudio(samples, sample_count, asr_err)) {

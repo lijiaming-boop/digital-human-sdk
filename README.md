@@ -20,6 +20,8 @@ C++ 数字人口型同步 SDK，支持人脸检测、音视频对齐、口型生
 
 ## 快速开始
 
+[第三阶段 · 本地中文语音对话](docs/guides/voice_dialog_qwen3.md) 接入了麦克风、流式 ASR、llama.cpp / Qwen3-4B、分句 TTS 和 MuseTalk。按指南准备依赖与权重后，运行 `python tools/voice/run.py`，戴上耳机即可开口。支持语音打断、连续追问、WAV 回放、FFplay 预览和 GPU 对比测试。
+
 [MuseTalk 1.5 实时接入指南](docs/guides/musetalk_realtime.md) 说明了与 LatentSync 的取舍、权重校验、服务启动、C++ 调用和原始帧验收。仅 MuseTalk 路径需要 Python 推理环境。
 
 [口型清晰度与实时对话指南](docs/guides/lip_quality_and_dialog.md) 包含原生分辨率回贴、可选 FSRCNN x2 超分、模型切换、语音打断和验收步骤。仓库不附带口型与人脸权重。

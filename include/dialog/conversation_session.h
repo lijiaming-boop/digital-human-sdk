@@ -88,6 +88,9 @@ struct ConversationConfig {
     /// Opt in to routing final ASR results into the same queue as typed input.
     bool auto_submit_asr = false;
     double min_asr_confidence = 0.6;
+
+    /// Pace outgoing speech in cancellable 20 ms slices. Keep file export unpaced by default.
+    bool pace_audio = false;
 };
 
 struct ConversationCallbacks {
@@ -171,6 +174,8 @@ public:
     /// 注入流式 VAD（可选，用于 barge-in 检测）。
     /// 传入 nullptr 解除绑定。VAD 生命周期由调用者管理，须在 Stop 前保持有效。
     void SetStreamingVAD(audio::IStreamingVAD* vad);
+    /// Both injected components started successfully.
+    bool VoiceInputReady() const;
 
     /// 推送用户音频（供 ASR + VAD 消费）。
     /// samples: 16kHz mono float32，sample_count 为样本数。

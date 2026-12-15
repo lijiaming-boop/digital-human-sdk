@@ -23,12 +23,17 @@ if (!(Test-Path -LiteralPath $ModelPath)) {
 
 $serverArgs = @(
     "-m", $ModelPath,
+    "--jinja",
+    "--reasoning-budget", 0,
     "--host", $ListenHost,
     "--port", $Port,
     "-c", $ContextSize,
     "-ngl", $GpuLayers,
     "--parallel", $Parallel
 )
+if ($Parallel -eq 1) {
+    $serverArgs += "--kv-unified"
+}
 if (![string]::IsNullOrWhiteSpace($ApiKey)) {
     $serverArgs += @("--api-key", $ApiKey)
 }

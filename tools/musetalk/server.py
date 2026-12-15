@@ -62,18 +62,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=18765)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
+    parser.add_argument("--cuda-mode", choices=("eager", "channels-last", "graph"),
+                        help="CUDA only. Default channels-last. Graph capture requires extra VRAM.")
     parser.add_argument("--models", type=Path, default=ROOT)
     args = parser.parse_args()
     prepare(args.models, offline=True)
     from engine import MuseTalk
-    infer = MuseTalk(args.models, args.device)
+    infer = MuseTalk(args.models, args.device, args.cuda_mode)
     start = perf_counter()
     # Do not advertise readiness until the complete model has run.
     if len(infer(bytes(IMAGE_BYTES), bytes(PCM_BYTES))) != IMAGE_BYTES:
         raise RuntimeError("Warmup failed")
     with create_server(args.port, infer) as server:
         print(f"MuseTalk ready on {server.server_address}, device={args.device}, "
-              f"warmup={perf_counter()-start:.2f}s", flush=True)
+              f"mode={infer.mode}, warmup={perf_counter()-start:.2f}s", flush=True)
         server.serve_forever()
 
 

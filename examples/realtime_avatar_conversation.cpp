@@ -8,6 +8,15 @@
 #include <iostream>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
+
+#include "audio/audio_loader.h"
+#include "audio/streaming_vad.h"
+#ifdef DH_HAS_MICROPHONE
+#include "audio/microphone.h"
+#endif
+#include "dialog/sherpa_asr.h"
 
 #include <opencv2/imgproc.hpp>
 
@@ -15,6 +24,7 @@
 #include "dialog/conversation_session.h"
 #include "dialog/llama_cpp_text_generation_client.h"
 #include "digital_human_sdk.h"
+#include "digital_human/metrics.h"
 #include "media/conversation_stream_bridge.h"
 #include "media/stream_publisher.h"
 #include "network/http_client.h"
@@ -66,9 +76,50 @@ bool NormalizeEncoderCanvas(cv::Mat& avatar_frame, std::string& error) {
     return true;
 }
 
+// AudioLoader normalizes files to the microphone contract. Replay against the
+// same clock as the capture device, including trailing silence for endpointing.
+bool Replay(dialog::ConversationSession& session, const std::string& path, int endpoint_ms,
+            std::string& error) {
+    try {
+        auto pcm = audio::AudioLoader().load(path);
+        if (pcm.sampleRate != 16000 || pcm.channels != 1 || pcm.samples.empty()) {
+            error = "Cannot decode speech as 16 kHz mono";
+            return false;
+        }
+        pcm.samples.resize(pcm.samples.size() + (endpoint_ms + 1000) * 16, 0.f);
+        const auto start = std::chrono::steady_clock::now();
+        for (size_t pos = 0; pos < pcm.samples.size(); pos += 320) {
+            std::this_thread::sleep_until(start + std::chrono::milliseconds(pos / 16));
+            if (!session.PushUserAudio(pcm.samples.data() + pos,
+                                       std::min<size_t>(320, pcm.samples.size() - pos),
+                                       error)) return false;
+        }
+        return true;
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--list-mics") {
+#ifdef DH_HAS_MICROPHONE
+        std::vector<audio::Microphone::Device> devices;
+        std::string reason;
+        if (!audio::Microphone::ListDevices(devices, reason)) {
+            std::cerr << reason << '\n';
+            return 1;
+        }
+        for (const auto& d : devices)
+            std::cout << d.index << "  " << d.name << (d.is_default ? " (default)" : "") << '\n';
+        return 0;
+#else
+        std::cerr << "Enable PortAudio at build time to use the microphone\n";
+        return 2;
+#endif
+    }
     if (argc < 5 || argc > 7) {
         std::cerr << "Usage: realtime_avatar_conversation <llama_url> <tts_url>"
                      " <avatar_path> <output_url> [model]"
@@ -81,13 +132,60 @@ int main(int argc, char** argv) {
     }
 
     const fs::path project(PROJECT_SOURCE_DIR);
-    const fs::path face_model_dir = project / "models" / "face";
+    fs::path face_model_dir = project / "models" / "face";
+    if (const char* dir = std::getenv("DH_FACE_MODEL_DIR")) face_model_dir = dir;
     cv::Mat avatar_frame;
     std::string error;
     if (!LoadAvatarForCanvas(argv[3], {}, avatar_frame, error)
         || !NormalizeEncoderCanvas(avatar_frame, error)) {
         std::cerr << "[FAIL] avatar upload: " << error << '\n';
         return 1;
+    }
+
+    const char* input = std::getenv("DH_VOICE_INPUT");
+    const std::string mode = input ? input : "text";
+    if (mode != "text" && mode != "mic" && mode != "wav") {
+        std::cerr << "DH_VOICE_INPUT must be text, mic or wav\n";
+        return 2;
+    }
+    const bool voice = mode != "text";
+    const char* live = std::getenv("DH_LIVE_INPUT");
+    const bool interactive = mode == "mic" || (live && std::string(live) == "1");
+    int endpoint_ms = 1000;
+    std::unique_ptr<dialog::IASRClient> asr;
+    std::unique_ptr<audio::IStreamingVAD> vad;
+    if (voice) {
+#ifndef DH_HAS_MICROPHONE
+        if (mode == "mic") {
+            std::cerr << "Microphone needs DIGITAL_HUMAN_ENABLE_AUDIO_IO and PortAudio\n";
+            return 2;
+        }
+#endif
+        const char* dir = std::getenv("DH_ASR_DIR");
+        dialog::SherpaASRConfig cfg;
+        cfg.model_dir = dir ? dir : (project / "models" / "asr" / "zipformer-zh").string();
+        auto read_option = [](const char* name, int low, int high, int& value) {
+            const char* option = std::getenv(name);
+            if (!option) return true;
+            const auto end = option + std::strlen(option);
+            const auto parsed = std::from_chars(option, end, value);
+            if (parsed.ec == std::errc{} && parsed.ptr == end && low <= value && value <= high)
+                return true;
+            std::cerr << name << " must be in [" << low << ", " << high << "]\n";
+            return false;
+        };
+        int threshold = 20;
+        if (!read_option("DH_ASR_ENDPOINT_MS", 100, 2000, endpoint_ms)
+            || !read_option("DH_VAD_RMS_PERMILLE", 1, 999, threshold)) return 2;
+        cfg.endpoint_seconds = endpoint_ms / 1000.f;
+        audio::StreamingVADConfig vad_config;
+        vad_config.energy_threshold = threshold / 1000.f;
+        asr = dialog::CreateSherpaASR(cfg, error);
+        vad = audio::create_streaming_vad(vad_config);
+        if (!asr || !vad) {
+            std::cerr << "[FAIL] voice input: " << error << '\n';
+            return 1;
+        }
     }
 
     bool protocol_valid = true;
@@ -135,7 +233,12 @@ int main(int argc, char** argv) {
         std::cout << "MuseTalk 1.5 on localhost, 256x256 at 25 fps target\n";
     }
     sdk_config.enable_frame_pacing = false;
-    sdk_config.output_queue_size = 30;
+    sdk_config.output_queue_size = voice ? 3 : 30;
+    if (voice) {
+        sdk_config.video_raw_queue_size = 2;
+        sdk_config.face_queue_size = 2;
+        sdk_config.infer_queue_size = 2;
+    }
     DigitalHumanSDK sdk;
     if (sdk.Init(sdk_config) != SDKError::OK
         || sdk.Start() != SDKError::OK) {
@@ -153,7 +256,8 @@ int main(int argc, char** argv) {
     // Avoid starving large avatars of detail at a fixed 800 kbit/s.
     publisher_config.video_bitrate = static_cast<int>(std::clamp<int64_t>(
         static_cast<int64_t>(avatar_frame.total()) * 3, 800'000, 8'000'000));
-    publisher_config.max_video_queue = 30;
+    publisher_config.max_video_queue = voice ? 3 : 30;
+    if (voice) publisher_config.max_audio_queue = 16;
     media::StreamPublisher publisher;
     if (!publisher.Open(publisher_config, error)) {
         std::cerr << "[FAIL] publisher open: " << error << '\n';
@@ -177,7 +281,7 @@ int main(int argc, char** argv) {
         llama_config.send_llama_options = std::string(mode) != "standard";
     }
     llama_config.temperature = 0.4F;
-    llama_config.max_tokens = 384;
+    llama_config.max_tokens = voice ? 128 : 384;
     llama_config.stream = true;
     llama_config.enable_thinking = false;
     dialog::LlamaCppTextGenerationClient text_client(llama_config);
@@ -187,12 +291,20 @@ int main(int argc, char** argv) {
     tts_config.response_format = tts::TTSAudioFormat::PCM_S16LE;
     tts_config.sample_rate = 16000;
     tts_config.channels = 1;
-    tts_config.chunk_samples = 1600;
+    tts_config.chunk_samples = voice ? 320 : 1600;
     tts::HttpTTSClient tts_client(tts_config);
 
     std::mutex output_mutex;
     std::atomic<bool> callback_failed{false};
+    std::atomic<unsigned> final_count{0};
+    std::atomic<bool> voice_failed{false};
     dialog::ConversationCallbacks callbacks;
+    callbacks.on_transcript = [&](const dialog::Transcript& t) {
+        if (t.is_final) ++final_count;
+        std::lock_guard<std::mutex> lock(output_mutex);
+        std::cout << (t.is_final ? "[ASR final] " : "[ASR partial] ")
+                  << t.text << std::endl;
+    };
     callbacks.on_text_delta = [&](uint64_t, const std::string& delta) {
         std::lock_guard<std::mutex> lock(output_mutex);
         std::cout << delta << std::flush;
@@ -204,6 +316,7 @@ int main(int argc, char** argv) {
     callbacks.on_error = [&](uint64_t, const std::string& callback_error) {
         std::lock_guard<std::mutex> lock(output_mutex);
         callback_failed.store(true);
+        if (voice) voice_failed = true;
         std::cerr << "\n[ERROR] " << callback_error << '\n';
     };
 
@@ -220,6 +333,14 @@ int main(int argc, char** argv) {
     conversation_config.max_history_tokens_estimate = 2400;
     conversation_config.min_tts_clause_chars = 4;
     dialog::ConversationSession session(text_client, tts_client, bridge);
+    if (voice) {
+        conversation_config.enable_barge_in = true;
+        conversation_config.auto_submit_asr = true;
+        conversation_config.pace_audio = true;
+        conversation_config.max_pending_audio_chunks = 16;
+        session.SetASRClient(asr.get());
+        session.SetStreamingVAD(vad.get());
+    }
     if (!session.Start(conversation_config, avatar_frame,
                        std::move(callbacks))) {
         std::cerr << "[FAIL] conversation session start\n";
@@ -228,14 +349,57 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // Keep scripted stdin sequential. In live mode a new line can cut in.
-    const char* live = std::getenv("DH_LIVE_INPUT");
-    const bool interactive = live && std::string(live) == "1";
+    if (voice && !session.VoiceInputReady()) {
+        std::cerr << "[FAIL] ASR or VAD did not start\n";
+        session.Stop(false);
+        return 1;
+    }
+#ifdef DH_HAS_MICROPHONE
+    audio::Microphone microphone;
+    if (mode == "mic") {
+        int device = -1;
+        if (const char* index = std::getenv("DH_MIC_DEVICE")) {
+            const auto end = index + std::strlen(index);
+            const auto parsed = std::from_chars(index, end, device);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || device < 0) {
+                std::cerr << "Invalid DH_MIC_DEVICE index\n";
+                return 2;
+            }
+        }
+        auto feed = [&](const float* pcm, size_t count, std::string& reason) {
+            return session.PushUserAudio(pcm, count, reason);
+        };
+        if (!microphone.Start(device, feed, error)) {
+            std::cerr << "[FAIL] " << error << '\n';
+            session.Stop(false);
+            return 1;
+        }
+        std::cout << "Microphone active. Use headphones to avoid self-interruption.\n";
+    }
+#endif
+    if (mode == "wav") std::cout << "Send /wav <recording path> for each utterance.\n";
     std::cout << "Realtime avatar conversation started.\n"
                  "Enter text, /avatar <path>, /stop, /reset or /quit.\n";
     std::string line;
     while (std::getline(std::cin, line)) {
         if (line == "/quit") break;
+        if (line.rfind("/wav ", 0) == 0) {
+            if (mode != "wav") {
+                std::cerr << "Use DH_VOICE_INPUT=wav for recorded speech\n";
+                continue;
+            }
+            const auto before = final_count.load();
+            if (!Replay(session, line.substr(5), endpoint_ms, error) || final_count == before) {
+                std::cerr << "[FAIL] recording: " << (error.empty() ? "no final speech" : error)
+                          << '\n';
+                voice_failed = true;
+            } else if (!interactive && !session.WaitUntilIdle(std::chrono::seconds(300))) {
+                std::cerr << "[FAIL] voice reply timed out\n";
+                voice_failed = true;
+                session.Interrupt();
+            }
+            continue;
+        }
         if (line.rfind("/avatar ", 0) == 0) {
             cv::Mat uploaded;
             const std::string path = line.substr(8);
@@ -280,8 +444,34 @@ int main(int argc, char** argv) {
         }
     }
 
-    session.Stop(true);
+#ifdef DH_HAS_MICROPHONE
+    if (mode == "mic") {
+        microphone.Stop();
+        if (!microphone.GetLastError().empty()) {
+            std::cerr << "[FAIL] " << microphone.GetLastError() << '\n';
+            voice_failed = true;
+        }
+        std::cout << "Mic dropped blocks=" << microphone.DroppedBlocks() << '\n';
+    }
+#endif
+    const auto stopped = session.Stop(true, std::chrono::seconds(voice ? 300 : 30));
+    if (stopped != dialog::StopResult::Stopped) {
+        std::cerr << "[FAIL] conversation did not drain cleanly\n";
+        session.Stop(false);
+        return 1;
+    }
     sdk.Stop();
+    if (voice) {
+        const auto stats = MetricsRegistry::instance().snapshot();
+        std::cout << "Voice finals=" << final_count.load()
+                  << " completed=" << stats.successful_turns
+                  << " interrupted=" << stats.interrupted_turns
+                  << " failed=" << stats.failed_turns
+                  << " barge_ins=" << stats.barge_in_count
+                  << " first_token_p50_ms=" << stats.llm_first_token_p50
+                  << " first_pcm_p50_ms=" << stats.tts_first_pcm_p50 << '\n';
+        if (voice_failed || stats.failed_turns) return 1;
+    }
     if (sdk_config.musetalk_port) {
         const auto model = sdk.GetMetrics();
         std::cout << "MuseTalk requests=" << model.inference_count

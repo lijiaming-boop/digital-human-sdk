@@ -40,6 +40,9 @@ artifacts/
 *.pth
 *.safetensors
 /models/musetalk/
+/models/asr/
+/models/llm/
+*.gguf
 *.tar.gz
 *.tgz
 *.zip

@@ -32,12 +32,26 @@ target_link_libraries(dh_avatar PUBLIC ${OpenCV_LIBS})
 # digital_human_dialog — 会话状态机和分句（纯抽象接口，不依赖 libcurl）
 #----------------------------------------------------------------------
 add_library(dh_dialog STATIC
+    dialog/sherpa_asr.cpp
     dialog/sentence_segmenter.cpp
     dialog/conversation_session.cpp
 )
 target_include_directories(dh_dialog PUBLIC ${DH_INCLUDE_DIR})
 # PUBLIC: cv::Mat 出现在公共 API (UpdateAvatar/PushVideo)
 target_link_libraries(dh_dialog PUBLIC ${OpenCV_LIBS})
+
+set(DIGITAL_HUMAN_SHERPA_ROOT "" CACHE PATH "Optional sherpa-onnx shared SDK for online ASR")
+if(DIGITAL_HUMAN_SHERPA_ROOT)
+    unset(DH_SHERPA_LIBRARY CACHE)
+    find_library(DH_SHERPA_LIBRARY NAMES sherpa-onnx-c-api
+        PATHS "${DIGITAL_HUMAN_SHERPA_ROOT}/lib" NO_DEFAULT_PATH)
+    if(NOT DH_SHERPA_LIBRARY OR NOT EXISTS "${DIGITAL_HUMAN_SHERPA_ROOT}/include/sherpa-onnx/c-api/c-api.h")
+        message(FATAL_ERROR "Expected sherpa-onnx shared SDK with include/ and lib/")
+    endif()
+    target_compile_definitions(dh_dialog PRIVATE DH_HAS_SHERPA=1)
+    target_include_directories(dh_dialog PRIVATE "${DIGITAL_HUMAN_SHERPA_ROOT}/include")
+    target_link_libraries(dh_dialog PRIVATE "${DH_SHERPA_LIBRARY}")
+endif()
 
 #----------------------------------------------------------------------
 # digital_human_network — HTTP 传输原语与 JSON 工具
@@ -92,6 +106,10 @@ if(DIGITAL_HUMAN_ENABLE_AUDIO_IO)
     target_include_directories(dh_audio_io PUBLIC ${DH_INCLUDE_DIR})
     target_include_directories(dh_audio_io PRIVATE ${PORTAUDIO_INCLUDE_DIRS})
     target_link_libraries(dh_audio_io PUBLIC ${PORTAUDIO_LIBRARIES})
+    if(TARGET PkgConfig::FFMPEG)
+        target_sources(dh_audio_io PRIVATE audio/microphone.cpp)
+        target_link_libraries(dh_audio_io PRIVATE PkgConfig::FFMPEG)
+    endif()
 endif()
 
 # Optional FFmpeg-backed audio file decoder. Keeping this adapter separate
@@ -178,6 +196,9 @@ if(TARGET dh_media)
 endif()
 
 add_library(digital_human_core SHARED ${DH_FACADE_SOURCES})
+if(TARGET dh_audio_io AND TARGET PkgConfig::FFMPEG)
+    target_compile_definitions(digital_human_core PUBLIC DH_HAS_MICROPHONE=1)
+endif()
 target_include_directories(digital_human_core PUBLIC
     $<BUILD_INTERFACE:${DH_INCLUDE_DIR}>
     $<INSTALL_INTERFACE:include>)

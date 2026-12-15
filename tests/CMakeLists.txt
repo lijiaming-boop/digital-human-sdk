@@ -12,6 +12,7 @@ function(dh_add_coverage_test target_name source_file labels)
         TIMEOUT 30)
 endfunction()
 
+dh_add_coverage_test(voice_interrupt_test voice_interrupt_test.cpp "dialog;audio")
 dh_add_coverage_test(musetalk_pcm_test musetalk_pcm_test.cpp "model;audio")
 dh_add_coverage_test(conversation_turn_test conversation_turn_test.cpp "dialog")
 dh_add_coverage_test(lip_quality_test lip_quality_test.cpp "model;quality")
@@ -25,6 +26,7 @@ dh_add_coverage_test(module_contract_coverage_test
     module_contract_coverage_test.cpp "avatar;dialog;model")
 
 set(DH_COVERAGE_TEST_TARGETS
+    voice_interrupt_test
     musetalk_pcm_test
     conversation_turn_test
     lip_quality_test
@@ -36,6 +38,13 @@ set(DH_COVERAGE_TEST_TARGETS
 if(TARGET dh_network)
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        add_executable(voice_http_cancel_test voice_http_cancel_test.cpp)
+        target_link_libraries(voice_http_cancel_test PRIVATE digital_human_core)
+        set_target_properties(voice_http_cancel_test PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+        add_test(NAME voice_http_cancel_test COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_voice_http_cancel.py $<TARGET_FILE:voice_http_cancel_test>)
+        set_tests_properties(voice_http_cancel_test PROPERTIES LABELS "unit;network;dialog" TIMEOUT 10)
         add_executable(musetalk_transport_test musetalk_transport_test.cpp)
         target_include_directories(musetalk_transport_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
         target_link_libraries(musetalk_transport_test PRIVATE digital_human_core)
@@ -99,5 +108,18 @@ if(DIGITAL_HUMAN_ENABLE_COVERAGE)
         message(WARNING
             "Coverage instrumentation is enabled, but gcovr was not found; "
             "install gcovr to enable the coverage_report target.")
+    endif()
+endif()
+
+if(DIGITAL_HUMAN_SHERPA_ROOT AND DIGITAL_HUMAN_ENABLE_AUDIO_LOADER)
+    add_executable(sherpa_stream_test sherpa_stream_test.cpp)
+    target_link_libraries(sherpa_stream_test PRIVATE digital_human_core)
+    set_target_properties(sherpa_stream_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    set(DIGITAL_HUMAN_ASR_TEST_DIR "" CACHE PATH "Zipformer CTC directory with test_wavs/0.wav")
+    if(DIGITAL_HUMAN_ASR_TEST_DIR)
+        add_test(NAME sherpa_stream_test COMMAND sherpa_stream_test
+            "${DIGITAL_HUMAN_ASR_TEST_DIR}" "${DIGITAL_HUMAN_ASR_TEST_DIR}/test_wavs/0.wav")
+        set_tests_properties(sherpa_stream_test PROPERTIES LABELS "integration;asr" TIMEOUT 60)
     endif()
 endif()

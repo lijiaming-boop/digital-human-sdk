@@ -9,8 +9,16 @@ from transformers import WhisperFeatureExtractor, WhisperModel
 
 
 class MuseTalk:
-    def __init__(self, root, device):
+    def __init__(self, root, device, cuda_mode=None):
         self.device = torch.device(device)
+        gpu = self.device.type == "cuda"
+        self.mode = cuda_mode or ("channels-last" if gpu else "eager")
+        if self.mode not in ("eager", "channels-last", "graph") or (not gpu and self.mode != "eager"):
+            raise ValueError("channels-last and graph require --device cuda")
+        if gpu and not torch.cuda.is_available():
+            raise RuntimeError("CUDA unavailable. Check the driver and PyTorch build, or use --device cpu.")
+        self.graph = None
+        self.channels_last = self.mode != "eager"
         self.dtype = torch.float16 if self.device.type == "cuda" else torch.float32
         self.cached_bgr = self.cached_latent = None
         unet_dir = root / "musetalkV15"
@@ -29,6 +37,13 @@ class MuseTalk:
             low_cpu_mem_usage=False,
         ).eval().to(self.device, self.dtype)
         self.scale = self.vae.config.scaling_factor
+        if self.channels_last:
+            self.unet.to(memory_format=torch.channels_last)
+            self.vae.to(memory_format=torch.channels_last)
+            # The loopback worker is serial. Every call waits for its output
+            # before reusing the pinned host buffer on the next call.
+            self.host_pcm = torch.empty(16000, dtype=torch.int16, pin_memory=True)
+            self.gpu_pcm = torch.empty_like(self.host_pcm, device=self.device)
 
         extractor = WhisperFeatureExtractor.from_pretrained(root / "whisper", local_files_only=True)
         self.filters = torch.as_tensor(extractor.mel_filters.T, device=self.device, dtype=torch.float32)
@@ -48,14 +63,45 @@ class MuseTalk:
         self.pe = self.pe.to(self.device, self.dtype)
         self.timestep = torch.zeros(1, device=self.device, dtype=torch.long)
 
-    def audio_prompt(self, pcm):
-        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
-        signal = torch.from_numpy(samples).to(self.device) / 32768.0
+    def log_mel(self, pcm):
+        samples = np.frombuffer(pcm, dtype="<i2")
+        if self.channels_last:
+            np.copyto(self.host_pcm.numpy(), samples)
+            self.gpu_pcm.copy_(self.host_pcm, non_blocking=True)
+            signal = self.gpu_pcm.float() / 32768.0
+        else:
+            signal = torch.from_numpy(samples.astype(np.float32)).to(self.device) / 32768.0
         spectrum = torch.stft(signal, 400, 160, window=self.hann, return_complex=True)
         power = spectrum[:, :-1].abs().square()
         logmel = (self.filters @ power).clamp_min(1e-10).log10()
         mel = (torch.maximum(logmel, logmel.max() - 8.0) + 4.0) / 4.0
-        layers = self.encoder(mel[None].to(self.dtype), output_hidden_states=True).hidden_states
+        return mel[None].to(self.dtype)
+
+    def whisper_states(self, mel):
+        # Transformers 4.39.2 checks FP16 overflow with a Python bool per
+        # encoder layer. That forces a GPU sync and is illegal during graph
+        # capture. Run the same eval-only layers with a tensor-only guard.
+        encoder = self.encoder
+        x = torch.nn.functional.gelu(encoder.conv1(mel))
+        x = torch.nn.functional.gelu(encoder.conv2(x))
+        x = x.transpose(1, 2) + encoder.embed_positions.weight
+        states = []
+        for layer in encoder.layers:
+            states.append(x)
+            attention = layer.self_attn(layer.self_attn_layer_norm(x),
+                                        attention_mask=None, layer_head_mask=None)[0]
+            x = x + attention
+            y = layer.activation_fn(layer.fc1(layer.final_layer_norm(x)))
+            x = x + layer.fc2(y)
+            if x.dtype == torch.float16:
+                limit = torch.finfo(x.dtype).max - 1000
+                x = torch.where(torch.isfinite(x).all(), x, x.clamp(-limit, limit))
+        states.append(encoder.layer_norm(x))
+        return states
+
+    def audio_prompt(self, mel):
+        layers = (self.whisper_states(mel) if self.channels_last else
+                  self.encoder(mel, output_hidden_states=True).hidden_states)
         # The video timestamp is at 840 ms (index 42). Take 2 video frames
         # before it and 3 starting there, then interleave the 5 encoder states.
         states = torch.stack([layer[:, 38:48] for layer in layers], dim=2)
@@ -71,20 +117,61 @@ class MuseTalk:
             masked = image.clone()
             masked[:, 128:] = -1.0
             # The posterior mode avoids sampling jitter on repeated avatars.
-            pair = self.vae.encode(torch.stack([masked, image])).latent_dist.mode()
-            self.cached_latent = pair.reshape(1, 8, 32, 32) * self.scale
+            inputs = torch.stack([masked, image])
+            if self.channels_last:
+                inputs = inputs.contiguous(memory_format=torch.channels_last)
+            pair = self.vae.encode(inputs).latent_dist.mode()
+            latent = pair.reshape(1, 8, 32, 32) * self.scale
+            if self.channels_last:
+                latent = latent.contiguous(memory_format=torch.channels_last)
+            self.cached_latent = latent
             self.cached_bgr = bgr
         return self.cached_latent
+
+    def predict(self, mel, latent):
+        context = self.audio_prompt(mel)
+        prediction = self.unet(latent, self.timestep, encoder_hidden_states=context).sample
+        decoded = self.vae.decode(prediction / self.scale).sample[0]
+        rgb = ((decoded.float() + 1) * 127.5).clamp(0, 255).round().byte()
+        pixels = rgb.flip(0).permute(1, 2, 0).reshape(-1)
+        # Combine status and pixels into a single device-to-host transfer.
+        # No scalar CPU read or device synchronization inside capture.
+        valid = torch.isfinite(decoded).all().reshape(1).byte()
+        return torch.cat((pixels, valid))
+
+    def capture(self, mel, latent):
+        # Fixed 1 x 80 x 100 Mel and 1 x 8 x 32 x 32 face. Keep references
+        # alive across replays. STFT and per-avatar VAE encoding stay dynamic.
+        self.static_mel = mel.clone()
+        self.static_latent = latent.clone()
+        stream = torch.cuda.Stream(device=self.device)
+        current = torch.cuda.current_stream(self.device)
+        stream.wait_stream(current)
+        with torch.cuda.stream(stream):
+            for _ in range(3):
+                self.predict(self.static_mel, self.static_latent)
+        current.wait_stream(stream)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            self.static_output = self.predict(self.static_mel, self.static_latent)
+        self.graph = graph
 
     @torch.inference_mode()
     def __call__(self, bgr, pcm):
         if len(bgr) != 256 * 256 * 3 or len(pcm) != 32000:
             raise ValueError("Invalid MuseTalk frame")
-        context = self.audio_prompt(pcm)
+        mel = self.log_mel(pcm)
         latent = self.face_latent(bgr)
-        prediction = self.unet(latent, self.timestep, encoder_hidden_states=context).sample
-        decoded = self.vae.decode(prediction / self.scale).sample[0]
-        if not torch.isfinite(decoded).all():
+        if self.mode == "graph":
+            if self.graph is None:
+                self.capture(mel, latent)
+            self.static_mel.copy_(mel)
+            self.static_latent.copy_(latent)
+            self.graph.replay()
+            packed = self.static_output
+        else:
+            packed = self.predict(mel, latent)
+        host = packed.cpu().numpy()
+        if not host[-1]:
             raise ValueError("Non-finite VAE output")
-        rgb = ((decoded.float() + 1) * 127.5).clamp(0, 255).round().byte()
-        return rgb.flip(0).permute(1, 2, 0).contiguous().cpu().numpy().tobytes()
+        return host[:-1].tobytes()

@@ -70,6 +70,36 @@ int TransferProgress(void* user_data,
     return (ctx->cancelled && *ctx->cancelled && (*ctx->cancelled)()) ? 1 : 0;
 }
 
+// While waiting for the first generated token or TTS bytes, an easy transfer
+// may not call the progress hook for a second. Poll cancellation between waits.
+CURLcode Perform(CURL* handle, const CancelCheck& cancelled) {
+    if (!cancelled) return curl_easy_perform(handle);
+    if (cancelled()) return CURLE_ABORTED_BY_CALLBACK;
+    CURLM* multi = curl_multi_init();
+    if (!multi) return CURLE_OUT_OF_MEMORY;
+    CURLcode result = CURLE_FAILED_INIT;
+    if (curl_multi_add_handle(multi, handle) == CURLM_OK) {
+        int active = 0;
+        while (curl_multi_perform(multi, &active) == CURLM_OK) {
+            if (!active) {
+                int remaining = 0;
+                auto* msg = curl_multi_info_read(multi, &remaining);
+                if (msg && msg->msg == CURLMSG_DONE) result = msg->data.result;
+                break;
+            }
+            if (cancelled()) { result = CURLE_ABORTED_BY_CALLBACK; break; }
+#if LIBCURL_VERSION_NUM >= 0x074200
+            if (curl_multi_poll(multi, nullptr, 0, 20, nullptr) != CURLM_OK) break;
+#else
+            if (curl_multi_wait(multi, nullptr, 0, 20, nullptr) != CURLM_OK) break;
+#endif
+        }
+        curl_multi_remove_handle(multi, handle);
+    }
+    curl_multi_cleanup(multi);
+    return result;
+}
+
 void EnsureCurlInitialized() {
     static std::once_flag flag;
     std::call_once(flag, []() { curl_global_init(CURL_GLOBAL_DEFAULT); });
@@ -162,7 +192,7 @@ bool HttpClient::Post(const HttpRequest& request,
     curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curl_error);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 
-    CURLcode result = curl_easy_perform(curl);
+    CURLcode result = Perform(curl, cancelled);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status_code);
     char* content_type = nullptr;
     curl_easy_getinfo(curl, CURLINFO_CONTENT_TYPE, &content_type);
