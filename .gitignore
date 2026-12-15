@@ -41,6 +41,7 @@ artifacts/
 *.safetensors
 /models/musetalk/
 /models/asr/
+/models/part2/
 /models/llm/
 *.gguf
 *.tar.gz

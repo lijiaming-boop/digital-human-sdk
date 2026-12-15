@@ -67,6 +67,20 @@ def service(stack, cmd, number, kind):
     raise TimeoutError(f"{kind} not ready within 240 seconds")
 
 
+def local_tts(stack, language, voice=None):
+    number = port()
+    if os.name == "nt":
+        default = "Microsoft Zira Desktop" if language == "en" else "Microsoft Huihui Desktop"
+        cmd = ["powershell.exe", "-NoProfile", "-File", str(TOOLS / "windows_tts_service.ps1"),
+               "-Port", str(number), "-Voice", voice or default]
+    else:
+        default = "en-gb" if language == "en" else "cmn"
+        cmd = [sys.executable, str(TOOLS / "espeak_tts_service.py"),
+               "--port", str(number), "--voice", voice or default]
+    service(stack, cmd, number, "TTS")
+    return f"http://{HOST}:{number}/tts"
+
+
 def args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path,
@@ -80,6 +94,8 @@ def args():
     parser.add_argument("--chat-url", help="Reuse an existing llama.cpp chat completions endpoint")
     parser.add_argument("--tts-url", help="Reuse an existing 16 kHz PCM16 /tts endpoint")
     parser.add_argument("--voice", help="eSpeak NG or Windows System.Speech voice name")
+    parser.add_argument("--language", choices=("zh", "en"), default="zh",
+                        help="Choose the recognizer, default TTS voice and conversation prompt")
     parser.add_argument("--musetalk-port", type=int, help="Reuse an existing local worker")
     parser.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
     parser.add_argument("--cuda-mode", choices=["eager", "channels-last", "graph"])
@@ -126,7 +142,7 @@ def run(opt, stack):
             path.parent.mkdir(parents=True, exist_ok=True)
     elif not shutil.which("ffplay"):
         raise RuntimeError("Install FFplay or specify --output")
-    prepare_asr(ROOT, offline=True)
+    asr_dir = prepare_asr(ROOT, offline=True, language=opt.language)
     chat = opt.chat_url
     if not chat:
         prepare_qwen(ROOT, offline=True)
@@ -136,17 +152,7 @@ def run(opt, stack):
                         "--reasoning-budget", "0", "-c", "8192", "--parallel", "1", "--kv-unified",
                         "-ngl", str(opt.gpu_layers)], number, "llama.cpp")
         chat = f"http://{HOST}:{number}/v1/chat/completions"
-    tts = opt.tts_url
-    if not tts:
-        number = port()
-        if os.name == "nt":
-            cmd = ["powershell.exe", "-NoProfile", "-File", str(TOOLS / "windows_tts_service.ps1"),
-                   "-Port", str(number), "-Voice", opt.voice or "Microsoft Huihui Desktop"]
-        else:
-            cmd = [sys.executable, str(TOOLS / "espeak_tts_service.py"),
-                   "--port", str(number), "--voice", opt.voice or "cmn"]
-        service(stack, cmd, number, "TTS")
-        tts = f"http://{HOST}:{number}/tts"
+    tts = opt.tts_url or local_tts(stack, opt.language, opt.voice)
     muse = opt.musetalk_port
     if not muse:
         muse = port()
@@ -165,7 +171,7 @@ def run(opt, stack):
 
     env = dict(os.environ, DH_FACE_MODEL_DIR=str(opt.face_dir.resolve()),
                DH_ASR_ENDPOINT_MS=str(opt.endpoint_ms), DH_VAD_RMS_PERMILLE=str(opt.vad_rms_permille),
-               DH_MUSETALK_PORT=str(muse), DH_ASR_DIR=str(ROOT / "asr/zipformer-zh"),
+               DH_MUSETALK_PORT=str(muse), DH_ASR_DIR=str(asr_dir), DH_VOICE_LANGUAGE=opt.language,
                DH_VOICE_INPUT="wav" if opt.wav else "mic", DH_LIVE_INPUT="0" if opt.wav else "1")
     # Keep loopback speech and chat off any configured HTTP proxy.
     bypass = env.get("no_proxy", env.get("NO_PROXY", ""))

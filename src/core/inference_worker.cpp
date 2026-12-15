@@ -209,7 +209,7 @@ struct InferenceWorker::Impl {
         const size_t row_bytes = static_cast<size_t>(w) * sizeof(float);
 
         for (int c = 0; c < 3; ++c) {
-            const float* src = bgr[2 - c].ptr<float>();   // c=0→R, 1→G, 2→B
+            const float* src = bgr[config.wav2lip_bbox_bgr ? c : 2 - c].ptr<float>();
             float* dst_masked = out.channel(c).row(0);
             float* dst_full   = out.channel(c + 3).row(0);
             // 上半脸：遮罩通道拷入真实像素
@@ -330,6 +330,12 @@ struct InferenceWorker::Impl {
         // 推理 + 计时
         auto t0 = std::chrono::steady_clock::now();
         output = model_->Infer(audio_ncnn, face_ncnn);
+        if (config.wav2lip_bbox_bgr && !output.empty() && output.c == 3) {
+            // The renderer always consumes planar RGB.
+            float* blue = output.channel(0);
+            float* red = output.channel(2);
+            std::swap_ranges(blue, blue + output.w * output.h, red);
+        }
         auto t1 = std::chrono::steady_clock::now();
 
         latency_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();

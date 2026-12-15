@@ -2,6 +2,8 @@
 
 语音对话已合入 `master`。更新代码后按下文重新编译 SDK 和示例。原有文本输入保持默认行为，语音功能按需启用。
 
+本分支还支持英文自由对话。准备好下文的 Qwen3 和 MuseTalk 后，运行 `python tools/voice/prepare.py --only asr --language en` 和 `python tools/voice/run.py --language en`。启动器选择英文 NeMo CTC、英文音色和每次问一个问题的口语考官提示词。自由对话按语音停顿切换轮次。练习两分钟连续陈述请使用[独立 Part 2 入口](ielts_part2.md)。
+
 ## 数据流和打断语义
 
 ```mermaid

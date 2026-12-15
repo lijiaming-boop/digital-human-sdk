@@ -1,0 +1,20 @@
+[
+  {
+    "id": "green-spaces",
+    "title": "城市里的安静角落",
+    "prompt": "Describe a place in your town or city where you like to slow down.",
+    "points": ["where the place is", "how you first discovered it", "what you usually do there"],
+    "explain": "and explain why you feel relaxed there.",
+    "followup": "When was the last time you went there?",
+    "practice": "回听第一次回答，重答时加一个你亲眼看到或听到的细节。"
+  },
+  {
+    "id": "practical-skills",
+    "title": "学会一项实用技能",
+    "prompt": "Describe a practical skill that took you a while to learn.",
+    "points": ["what the skill was", "why you wanted to learn it", "what you found difficult at first"],
+    "explain": "and explain what helped you make progress.",
+    "followup": "How often do you use this skill now?",
+    "practice": "回听自己怎样描述困难。重答时补充一次具体尝试，说明做法和结果的关系。"
+  }
+]

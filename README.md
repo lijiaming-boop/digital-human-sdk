@@ -20,6 +20,8 @@ C++ 数字人口型同步 SDK，支持人脸检测、音视频对齐、口型生
 
 ## 快速开始
 
+[雅思口语 Part 2 练习室](docs/guides/ielts_part2.md) 提供数字人英文读题、60 秒准备、120 秒连续作答、录音回放和本机英文转写。按指南准备模型并编译 `ielts_part2`，运行 `python tools/voice/part2.py --open`。只想听题和录音时可加 `--audio-only`。
+
 [第三阶段 · 本地中文语音对话](docs/guides/voice_dialog_qwen3.md) 接入了麦克风、流式 ASR、llama.cpp / Qwen3-4B、分句 TTS 和 MuseTalk。按指南准备依赖与权重后，运行 `python tools/voice/run.py`，戴上耳机即可开口。支持语音打断、连续追问、WAV 回放、FFplay 预览和 GPU 对比测试。
 
 [MuseTalk 1.5 实时接入指南](docs/guides/musetalk_realtime.md) 说明了与 LatentSync 的取舍、权重校验、服务启动、C++ 调用和原始帧验收。仅 MuseTalk 路径需要 Python 推理环境。

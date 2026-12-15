@@ -241,6 +241,7 @@ struct Pipeline::Impl {
         VideoProcessorConfig vp_cfg;
         vp_cfg.face_size = config.face_size;
         vp_cfg.musetalk_crop = muse_pcm != nullptr;
+        vp_cfg.wav2lip_bbox_crop = config.wav2lip_bbox_bgr;
         video_processor->SetConfig(vp_cfg);
         video_processor->SetInputQueue(&video_raw_queue);
         video_processor->SetOutputQueue(&processed_face_queue);
@@ -253,6 +254,7 @@ struct Pipeline::Impl {
         InferenceWorkerConfig iw_cfg;
         iw_cfg.pop_timeout_ms = config.pop_timeout_ms;
         iw_cfg.musetalk_port = config.musetalk_port;
+        iw_cfg.wav2lip_bbox_bgr = config.wav2lip_bbox_bgr;
         iw_cfg.musetalk_timeout_ms = config.musetalk_timeout_ms;
         inference_worker->SetConfig(iw_cfg);
         inference_worker->SetModelInferencer(&model_inferencer);
@@ -590,7 +592,8 @@ bool Pipeline::Init(const PipelineConfig& config) {
 
     if (config.musetalk_port && (config.musetalk_port < 1 || config.musetalk_port > 65535
         || config.musetalk_timeout_ms <= 0 || config.audio_sample_rate != 16000
-        || config.audio_channels != 1 || config.target_fps != 25.0)) return false;
+        || config.audio_channels != 1 || config.target_fps != 25.0
+        || config.wav2lip_bbox_bgr)) return false;
     impl_->config = config;
     if (config.musetalk_port) impl_->config.face_size = model::kMuseSide;
     impl_->muse_pcm.reset();

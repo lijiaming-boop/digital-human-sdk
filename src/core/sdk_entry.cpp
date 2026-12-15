@@ -224,6 +224,7 @@ struct DigitalHumanSDK::Impl {
         p.target_fps              = cfg.target_fps;
         p.face_size               = cfg.face_size;
         p.musetalk_port = cfg.musetalk_port;
+        p.wav2lip_bbox_bgr = cfg.wav2lip_bbox_bgr;
         p.musetalk_timeout_ms = cfg.musetalk_timeout_ms;
         p.lip_super_resolution_model = cfg.lip_super_resolution_model;
         p.sync_threshold_ms       = cfg.sync_threshold_ms;
@@ -293,7 +294,8 @@ SDKError DigitalHumanSDK::Init(const SDKConfig& config) {
     if (config.musetalk_port && (config.musetalk_port < 1 || config.musetalk_port > 65535
         || config.musetalk_timeout_ms <= 0 || config.audio_sample_rate != 16000
         || config.audio_channels != 1 || config.target_fps != 25.0
-        || !config.lipsync_model_dir.empty() || config.enable_gpu || config.inference_threads > 0)) {
+        || !config.lipsync_model_dir.empty() || config.enable_gpu || config.inference_threads > 0
+        || config.wav2lip_bbox_bgr)) {
         return impl_->Fail(SDKError::INVALID_CONFIG,
             "MuseTalk needs a valid local port, timeout, 16 kHz mono, 25 fps and no ncnn settings");
     }

@@ -78,7 +78,7 @@ bool NormalizeEncoderCanvas(cv::Mat& avatar_frame, std::string& error) {
 
 // AudioLoader normalizes files to the microphone contract. Replay against the
 // same clock as the capture device, including trailing silence for endpointing.
-bool Replay(dialog::ConversationSession& session, const std::string& path, int endpoint_ms,
+bool Replay(dialog::ConversationSession& session, const std::string& path, int tail_ms,
             std::string& error) {
     try {
         auto pcm = audio::AudioLoader().load(path);
@@ -86,7 +86,7 @@ bool Replay(dialog::ConversationSession& session, const std::string& path, int e
             error = "Cannot decode speech as 16 kHz mono";
             return false;
         }
-        pcm.samples.resize(pcm.samples.size() + (endpoint_ms + 1000) * 16, 0.f);
+        pcm.samples.resize(pcm.samples.size() + tail_ms * 16, 0.f);
         const auto start = std::chrono::steady_clock::now();
         for (size_t pos = 0; pos < pcm.samples.size(); pos += 320) {
             std::this_thread::sleep_until(start + std::chrono::milliseconds(pos / 16));
@@ -149,6 +149,12 @@ int main(int argc, char** argv) {
         return 2;
     }
     const bool voice = mode != "text";
+    const char* language = std::getenv("DH_VOICE_LANGUAGE");
+    const bool english = language && std::string(language) == "en";
+    if (language && !english && std::string(language) != "zh") {
+        std::cerr << "DH_VOICE_LANGUAGE must be zh or en\n";
+        return 2;
+    }
     const char* live = std::getenv("DH_LIVE_INPUT");
     const bool interactive = mode == "mic" || (live && std::string(live) == "1");
     int endpoint_ms = 1000;
@@ -163,7 +169,9 @@ int main(int argc, char** argv) {
 #endif
         const char* dir = std::getenv("DH_ASR_DIR");
         dialog::SherpaASRConfig cfg;
-        cfg.model_dir = dir ? dir : (project / "models" / "asr" / "zipformer-zh").string();
+        if (english) cfg.model_type = dialog::SherpaCTCModel::NeMo;
+        cfg.model_dir = dir ? dir : (project / "models" / "asr" /
+            (english ? "nemo-en" : "zipformer-zh")).string();
         auto read_option = [](const char* name, int low, int high, int& value) {
             const char* option = std::getenv(name);
             if (!option) return true;
@@ -327,6 +335,12 @@ int main(int argc, char** argv) {
         u8"结合最近的对话理解追问和代词，先直接回答，再补充必要细节。"
         u8"缺少关键信息时只追问一个问题。不确定时明确说明，不虚构经历或执行结果。"
         u8"除非用户要求展开，每次说一到三句适合朗读的短句，不使用表格或 Markdown。";
+    if (english) {
+        conversation_config.system_prompt =
+            "You are an English speaking practice examiner. Speak only English. "
+            "Ask one short question at a time. Follow up on the candidate's last answer. "
+            "Do not supply an answer, a score, or corrections during the interview.";
+    }
     if (const char* prompt = std::getenv("DH_SYSTEM_PROMPT")) {
         conversation_config.system_prompt = prompt;
     }
@@ -389,7 +403,8 @@ int main(int argc, char** argv) {
                 continue;
             }
             const auto before = final_count.load();
-            if (!Replay(session, line.substr(5), endpoint_ms, error) || final_count == before) {
+            const int tail_ms = endpoint_ms + (english ? 2000 : 1000);
+            if (!Replay(session, line.substr(5), tail_ms, error) || final_count == before) {
                 std::cerr << "[FAIL] recording: " << (error.empty() ? "no final speech" : error)
                           << '\n';
                 voice_failed = true;

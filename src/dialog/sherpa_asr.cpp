@@ -20,7 +20,8 @@ using Result = std::unique_ptr<const SherpaOnnxOnlineRecognizerResult,
 
 class SherpaASR final : public IASRClient {
 public:
-    explicit SherpaASR(Recognizer recognizer) : recognizer_(std::move(recognizer)) {}
+    SherpaASR(Recognizer recognizer, int tail_samples)
+        : recognizer_(std::move(recognizer)), tail_samples_(tail_samples) {}
 
     bool Start(const TranscriptCallback& cb, const ASRCancelCheck& cancelled,
                std::string& error) override {
@@ -68,8 +69,10 @@ public:
         bool ok = true;
         if (stream_ && (!cancelled_ || !cancelled_())) {
             // The last utterance may not have a natural endpoint at EOF.
-            const float tail[8000]{};
-            SherpaOnnxOnlineStreamAcceptWaveform(stream_.get(), 16000, tail, 8000);
+            // Allow for the English encoder's lookahead. Padding is never
+            // included in received_, recordings or transcript timestamps.
+            static const float tail[24000]{};
+            SherpaOnnxOnlineStreamAcceptWaveform(stream_.get(), 16000, tail, tail_samples_);
             SherpaOnnxOnlineStreamInputFinished(stream_.get());
             ok = Decode(true, error);
         }
@@ -111,6 +114,7 @@ private:
     }
 
     Recognizer recognizer_;
+    const int tail_samples_;
     Stream stream_{nullptr, SherpaOnnxDestroyOnlineStream};
     TranscriptCallback callback_;
     ASRCancelCheck cancelled_;
@@ -147,7 +151,9 @@ std::unique_ptr<IASRClient> CreateSherpaASR(const SherpaASRConfig& config, std::
     }
     SherpaOnnxOnlineRecognizerConfig cfg{};
     cfg.feat_config = {16000, 80};
-    cfg.model_config.zipformer2_ctc.model = model.c_str();
+    const bool nemo = config.model_type == SherpaCTCModel::NeMo;
+    if (nemo) cfg.model_config.nemo_ctc.model = model.c_str();
+    else cfg.model_config.zipformer2_ctc.model = model.c_str();
     cfg.model_config.tokens = tokens.c_str();
     cfg.model_config.provider = "cpu";
     cfg.model_config.num_threads = config.num_threads;
@@ -158,10 +164,10 @@ std::unique_ptr<IASRClient> CreateSherpaASR(const SherpaASRConfig& config, std::
     cfg.rule3_min_utterance_length = 20.f;
     Recognizer rec(SherpaOnnxCreateOnlineRecognizer(&cfg), SherpaOnnxDestroyOnlineRecognizer);
     if (!rec) {
-        error = "Could not load the online Zipformer CTC recognizer";
+        error = "Could not load the online CTC recognizer";
         return nullptr;
     }
-    return std::make_unique<SherpaASR>(std::move(rec));
+    return std::make_unique<SherpaASR>(std::move(rec), nemo ? 24000 : 8000);
 #endif
 }
 }  // namespace digital_human::dialog

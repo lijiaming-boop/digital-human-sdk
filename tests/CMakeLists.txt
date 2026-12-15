@@ -111,6 +111,20 @@ if(DIGITAL_HUMAN_ENABLE_COVERAGE)
     endif()
 endif()
 
+find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME part2_practice_test COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/part2_test.py)
+    set_tests_properties(part2_practice_test PROPERTIES LABELS "unit;ielts" TIMEOUT 20)
+    set(DIGITAL_HUMAN_EN_ASR_TEST_DIR "" CACHE PATH "English NeMo CTC directory with test_wavs/0.wav")
+    if(TARGET ielts_part2 AND DIGITAL_HUMAN_EN_ASR_TEST_DIR)
+        add_test(NAME part2_english_asr_test COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/part2_test.py $<TARGET_FILE:ielts_part2>
+            "${DIGITAL_HUMAN_EN_ASR_TEST_DIR}")
+        set_tests_properties(part2_english_asr_test PROPERTIES LABELS "integration;asr;ielts" TIMEOUT 90)
+    endif()
+endif()
+
 if(DIGITAL_HUMAN_SHERPA_ROOT AND DIGITAL_HUMAN_ENABLE_AUDIO_LOADER)
     add_executable(sherpa_stream_test sherpa_stream_test.cpp)
     target_link_libraries(sherpa_stream_test PRIVATE digital_human_core)

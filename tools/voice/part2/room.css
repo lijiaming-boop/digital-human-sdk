@@ -1,0 +1,92 @@
+* { box-sizing: border-box }
+:root { color-scheme: light; --ink: #183f39; --muted: #526860; --line: #d5ddd2; --lime: #d2f084 }
+body {
+  margin: 0; background: #f6f6ef; color: var(--ink);
+  font: 16px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+main { max-width: 1100px; margin: auto; padding: 24px 34px 36px }
+header, nav, .row, .brand, .take-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+header { border-bottom: 1px solid #ccd7ca; padding-bottom: 18px }
+.brand { font-size: 19px; font-weight: 680 }
+svg { height: 35px; width: 35px }
+.label, small, #badge {
+  font: 600 12px/1.4 "Segoe UI", sans-serif; letter-spacing: .13em; text-transform: uppercase;
+}
+.label, small, footer, #advice, #count, .notes span, .result { color: var(--muted) }
+nav { flex-wrap: wrap; margin: 21px 0 }
+h1, h2, p { margin: 0 }
+h1 { font-size: clamp(24px, 3vw, 30px) }
+select, button, textarea, a { font: inherit; color: inherit }
+select, button {
+  border: 1px solid #cbd6c9; border-radius: 9px; padding: 10px 14px;
+  background: transparent; cursor: pointer; font-size: 15px; font-weight: 600;
+}
+:disabled { opacity: .62; cursor: default }
+button:not(:disabled):hover { filter: brightness(.92) }
+:focus-visible { outline: 3px solid #cf8939; outline-offset: 3px }
+.layout { display: grid; grid-template-columns: 1fr 1.35fr; gap: 20px }
+article, aside, section { border-radius: 18px; overflow: hidden; min-width: 0 }
+article, section { background: #fffefa; border: 1px solid var(--line); padding: 29px 34px }
+article { display: flex; flex-direction: column }
+article h2 { font: normal clamp(27px, 3vw, 34px)/1.2 Georgia, serif; letter-spacing: -.02em; margin: 22px 0 }
+[lang=en] p, ul, #next { font: 19px/1.55 Georgia, serif }
+ul { padding-left: 24px; margin: 8px 0 }
+li { padding-left: 5px }
+li::marker { color: #649077; font-size: 16px }
+.notes { padding-top: 23px; margin-top: auto }
+label { font-weight: 650 }
+.notes span { float: right; font-size: 13px }
+textarea {
+  padding: 0; width: 100%; background: transparent; line-height: 32px; margin-top: 8px;
+  border: none; resize: vertical;
+  background-image: repeating-linear-gradient(transparent 0,transparent 31px,#d9e1d7 31px,#d9e1d7 32px);
+}
+aside { background: #123f39; color: #f5faeb; display: flex; flex-direction: column }
+.screen { position: relative; background: #22524a; aspect-ratio: 16/10; display: grid; place-items: center }
+video, #portrait { position: absolute; width: 100%; height: 100%; object-fit: cover; object-position: 40% 38% }
+#audio-only { position: relative; text-align: center; font: 30px/1.35 Georgia, serif }
+#audio-only small { color: #d5e6dc }
+#badge { position: absolute; bottom: 13px; left: 17px; padding: 5px 10px; background: #153e39d4; border-radius: 6px }
+.panel { padding: 15px 25px 23px; display: flex; flex-direction: column; flex: 1; gap: 13px }
+#phase { display: flex; align-items: center; gap: 9px }
+#phase:before { content: ""; height: 9px; width: 9px; background: var(--lime); border-radius: 50% }
+#phase.live:before { background: #ff9275; box-shadow: 0 0 0 4px #ff927526 }
+#timer { font: 400 46px/1.1 "Segoe UI",sans-serif; letter-spacing: -.04em; font-variant-numeric: tabular-nums }
+.track { background: #376059; height: 5px; border-radius: 8px; overflow: hidden }
+#fill { height: 100%; background: var(--lime); width: 100% }
+#hint { font-size: 14px; color: #d5e6dc; min-height: 45px; flex: 1 }
+.buttons { display: flex; gap: 10px }
+aside button { border-color: #719087; color: #eff7ed; padding: 11px 14px }
+#primary { background: var(--lime); border-color: var(--lime); color: var(--ink); flex: 1 }
+#alert { color: #ffddab; font-size: 14px }
+#alert:empty, [hidden] { display: none !important }
+section { margin-top: 19px; padding: 22px 30px }
+section h2 { font-size: 19px }
+#follow { margin-top: 16px; background: #eff4e1; border-left: 4px solid #a6c763; padding: 10px 17px }
+#next { margin: 3px 0 }
+.take { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 16px }
+.take-top { font-size: 14px; flex-wrap: wrap }
+audio { height: 40px; flex: 1; min-width: 160px; max-width: 100% }
+.take button, .take a { font-size: 14px; padding: 5px 9px }
+.result { font-size: 14px; margin-top: 10px }
+.transcript { font: 19px/1.6 Georgia, serif; overflow-wrap: anywhere }
+footer { margin-top: 20px; font-size: 14px }
+@media (max-width: 750px) {
+  main { padding: 16px 14px }
+  header { padding-bottom: 13px }
+  .layout { grid-template-columns: 1fr; gap: 12px }
+  article, section { padding: 18px }
+  .screen { aspect-ratio: 2/1 }
+  .panel { padding: 14px 18px; gap: 10px }
+  #hint { min-height: 0 }
+  #timer { font-size: 36px }
+  nav { margin: 16px 0 }
+  article h2 { margin: 14px 0 }
+  [lang=en] p, ul { font-size: 17px }
+  .brand { font-size: 16px }
+  .label { font-size: 10px }
+  .take-top audio { order: 5; flex-basis: 100% }
+  select { max-width: 100% }
+}

@@ -129,6 +129,11 @@ int main() {
     invalid.audio_sample_rate = 0;
     suite.Check(sdk.Init(invalid) == SDKError::INVALID_CONFIG,
                 "C++ SDK rejects invalid configuration");
+    SDKConfig mixed;
+    mixed.musetalk_port = 18765;
+    mixed.wav2lip_bbox_bgr = true;
+    suite.Check(sdk.Init(mixed) == SDKError::INVALID_CONFIG,
+                "Wav2Lip crop and MuseTalk cannot be selected together");
     SDKConfig valid;
     suite.Check(sdk.Init(valid) == SDKError::OK,
                 "C++ SDK initializes without models");

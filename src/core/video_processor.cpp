@@ -25,24 +25,27 @@ using digital_human::core::FaceMaskGenerator;
 // Impl 结构体
 // ============================================================================
 
-// MuseTalk v1.5 uses a landmark-bounded crop with a small chin margin.
 // Pixel-centre offsets below invert OpenCV resize, including non-square boxes.
-static FaceAlignerResult CropMuseFace(const cv::Mat& frame,
-                                      const std::vector<cv::Point2f>& landmarks,
-                                      const cv::Rect& detection) {
+static FaceAlignerResult CropFace(const cv::Mat& frame,
+                                  const std::vector<cv::Point2f>& landmarks,
+                                  const cv::Rect& detection, int side, bool muse) {
     FaceAlignerResult result;
     if (landmarks.size() != 68 || frame.type() != CV_8UC3) return result;
-    const auto bounds = cv::boundingRect(landmarks);
-    const int bottom = bounds.br().y;
-    const int top = cvRound(2 * landmarks[29].y) - bottom;
-    cv::Rect box(bounds.x, top, bounds.width, bottom - top + 10);
+    cv::Rect box = detection;
+    if (muse) {
+        const auto bounds = cv::boundingRect(landmarks);
+        const int bottom = bounds.br().y;
+        const int top = cvRound(2 * landmarks[29].y) - bottom;
+        box = cv::Rect(bounds.x, top, bounds.width, bottom - top);
+    }
+    box.height += 10;
     const cv::Rect canvas({}, frame.size());
     box &= canvas;
     if (box.width < 8 || box.height < 8) box = detection & canvas;
     if (box.empty()) return result;
 
-    const int side = model::kMuseSide;
-    cv::resize(frame(box), result.aligned_face, {side, side}, 0, 0, cv::INTER_LANCZOS4);
+    cv::resize(frame(box), result.aligned_face, {side, side}, 0, 0,
+               muse ? cv::INTER_LANCZOS4 : cv::INTER_AREA);
     const double sx = double(box.width) / side, sy = double(box.height) / side;
     result.M_inv = (cv::Mat_<double>(2, 3) <<
         sx, 0., box.x + (sx - 1.) * .5, 0., sy, box.y + (sy - 1.) * .5);
@@ -161,8 +164,9 @@ struct VideoProcessor::Impl {
                     static_cast<float>(pt.y));
             }
 
-            auto align_result = config.musetalk_crop
-                ? CropMuseFace(frame, landmarks_f, *max_face)
+            auto align_result = (config.musetalk_crop || config.wav2lip_bbox_crop)
+                ? CropFace(frame, landmarks_f, *max_face,
+                           config.musetalk_crop ? model::kMuseSide : config.face_size, config.musetalk_crop)
                 : face_aligner.alignByRect(frame, landmarks_f, config.face_size, *max_face);
 
             if (!align_result.valid) {

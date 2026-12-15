@@ -22,6 +22,7 @@ struct VideoProcessorConfig {
     int    max_faces          = 1;        ///< 最大检测人脸数
     int    pop_timeout_ms     = 100;      ///< 队列弹出超时（毫秒）
     bool   musetalk_crop      = false;
+    bool   wav2lip_bbox_crop  = false;
 };
 
 // ============================================================================

@@ -130,6 +130,8 @@ struct SDKConfig {
     /// 0 selects local ncnn. A positive port selects the loopback MuseTalk 1.5 service.
     int musetalk_port = 0;
     int musetalk_timeout_ms = 1500;
+    /// Use the detector box and BGR channel order for original Wav2Lip exports.
+    bool wav2lip_bbox_bgr = false;
 };
 
 // ============================================================================

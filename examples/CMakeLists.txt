@@ -53,6 +53,9 @@ dh_add_example(mel_feature_test         mel_feature_test.cpp)
 dh_add_audio_loader_example(audio_loader_test  audio_loader_test.cpp)
 dh_add_audio_loader_example(ffmpeg_audio_test  ffmpeg_audio_test.cpp)
 dh_add_audio_loader_example(offline_audio_test offline_audio_test.cpp)
+if(DIGITAL_HUMAN_SHERPA_ROOT)
+    dh_add_audio_loader_example(ielts_part2 ielts_part2.cpp)
+endif()
 
 ############################## 视觉/人脸单元测试
 dh_add_example(image_load_test          image_load_test.cpp)
